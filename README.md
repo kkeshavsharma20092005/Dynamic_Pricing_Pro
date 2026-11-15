@@ -61,6 +61,26 @@ Nobody can sign up as an admin.
 Creating an account does not sign you in: you then log in with your number and password. A login
 lasts until the browser tab closes (a reload keeps it), so coming back to the app asks for credentials again.
 
+### Zero-commission daily pass (default business model)
+
+Jammu's drivers object to a cut of every fare, so new rides use a daily pass instead: the driver owes
+the pass with the first ride of the day, the next 9 rides are covered, and each ride after the 10th
+costs a flat fee. Bikes and e-rickshaws, whose fares are small, also carry a small booking fee paid by
+the rider. Riders are told the full fare goes to the driver; drivers see today's pass on their screen.
+
+| Vehicle | Daily pass | Each ride after 10 | Rider booking fee |
+|---|---|---|---|
+| E-rickshaw | ₹20 | ₹2 | ₹5 |
+| Bike | ₹60 | ₹5 | ₹1 |
+| Auto | ₹75 | ₹10 | none |
+| Cab | ₹150 | ₹15 | none |
+| Shared cab (per seat) | ₹150 | ₹15 | none |
+
+These are set so that on a typical day and on a busy one the driver pays less than the old commission
+and Raahi still covers its per-ride costs; the admin panel shows one driver's day per vehicle and lets
+an admin change every fee, or switch new rides back to commission. Past rides keep the model they were
+booked under. All figures rest on the demo cost assumptions (insurance, operations, payment fee).
+
 ### Sign-up OTP (SMS or email)
 
 Creating an account asks "How would you like to receive your OTP?": a 6-digit code by SMS to the mobile

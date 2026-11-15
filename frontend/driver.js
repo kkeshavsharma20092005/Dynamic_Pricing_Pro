@@ -31,6 +31,7 @@ function render() {
   fill(panel(),
     photoBanner(photoById("patnitop"), online ? "Ready for riders" : "Start your shift"),
     el("div", { class: "status" + (online ? " pulse" : ""), role: "status" }, online ? "You are online. Waiting for rides." : "You are offline."),
+    passCard(),
     me.plate && el("div", { class: "plate-row" }, el("span", { class: "muted" }, "Your vehicle"), el("span", { class: "plate" }, me.plate)),
     el("div", {}, el("label", { htmlFor: "start-place" }, "Your location"), select),
     el("button", { type: "button", class: "secondary", onclick: () => {
@@ -46,6 +47,25 @@ function render() {
     error,
     el("h3", { class: "section" }, t("Your trips")), driverHistory(),
   );
+}
+
+// Zero commission: the driver's daily pass for today, and what the next ride will cost.
+function passCard() {
+  const card = el("div", { class: "card stack pass-card hidden", role: "status" });
+  api("/driver/pass").then(p => {
+    if (p.model !== "subscription") return;
+    const rule = `${t("Pass")} ${rupees(p.daily_pass)} ${t("with your first ride")}. ${t("Rides")} 1-${p.free_rides} ${t("covered")}, ${t("then")} ${rupees(p.per_ride_fee)} ${t("a ride")}.`;
+    const today = p.rides_today === 0
+      ? t("No rides yet today, so nothing to pay.")
+      : `${t("Today")}: ${p.rides_today} ${t("rides")} · ${rupees(p.owed_today)} ${t("to Raahi")}. ${t("Next ride")}: ${p.next_ride_fee ? rupees(p.next_ride_fee) : t("free")}.`;
+    card.replaceChildren(
+      el("strong", {}, "🎟️ " + t("Daily pass · Zero commission")),
+      el("div", {}, t("Every rupee of the fare is yours.")),
+      el("div", { class: "muted" }, rule),
+      el("div", { class: "muted" }, today));
+    card.classList.remove("hidden");
+  }).catch(() => {});
+  return card;
 }
 
 // No ride offers until an admin has approved the driver's ID and licence.

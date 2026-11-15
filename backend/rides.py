@@ -403,12 +403,20 @@ def build_quote(body: QuoteBody) -> dict:
     when, caps, rates = now_ist(), fair_caps(), rival_rates()
     options = [price_option(hub.engine, v, region, route["km"], when, conditions, caps, rates)
                for v in vehicles]
+    assumptions = business_assumptions()
+    for option in options:
+        fee = business.booking_fee(option["vehicle"], assumptions)
+        if fee:
+            option["fare"] = round(option["fare"] + fee)
+            option["booking_fee"] = fee
     return {
         "pickup": label_point(body.pickup), "dropoff": label_point(body.dropoff),
         "km": route["km"], "minutes": route["minutes"], "path": route["path"], "routed": route["routed"],
         "region": region, "region_name": REGIONS[region]["name"],
         "weather": conditions["weather_condition"], "road_closed": conditions["road_closed"],
         "options": options,
+        # Daily pass model: the rider is told the whole fare goes to the driver.
+        "zero_commission": assumptions["model"] == "subscription",
     }
 
 
@@ -786,6 +794,34 @@ def offer_for(ride_id: int, user: dict) -> dict:
     return offer
 
 
+def day_start() -> float:
+    now = now_ist()
+    return now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+
+
+def rides_today(driver_id: int) -> int:
+    """Rides this driver has taken today (Indian time), not counting cancelled ones."""
+    with appdb.connect() as conn:
+        row = conn.execute("SELECT COUNT(*) AS n FROM rides WHERE driver_id = ? AND status != 'cancelled' "
+                           "AND created_at >= ?", (driver_id, day_start())).fetchone()
+    return int(row["n"])
+
+
+@router.get("/driver/pass")
+def driver_pass(user: dict = Depends(require_driver)):
+    """Today's daily pass for the driver app: what is owed so far and what the next ride costs."""
+    a = business_assumptions()
+    vehicle = user.get("vehicle") or "auto"
+    taken = rides_today(user["id"])
+    with appdb.connect() as conn:
+        row = conn.execute("SELECT COALESCE(SUM(driver_fee), 0) AS owed FROM rides WHERE driver_id = ? "
+                           "AND status != 'cancelled' AND created_at >= ?", (user["id"], day_start())).fetchone()
+    return {"model": a["model"], "vehicle": vehicle, "daily_pass": a["daily_pass"][vehicle],
+            "free_rides": a["free_rides"], "per_ride_fee": a["per_ride_fee"][vehicle],
+            "rides_today": taken, "owed_today": round(float(row["owed"]), 2),
+            "next_ride_fee": business.driver_fee(taken + 1, vehicle, a)}
+
+
 @router.post("/rides/{ride_id}/accept")
 async def accept(ride_id: int, user: dict = Depends(require_driver)):
     # Offers only reach approved drivers, who are the only ones allowed online. This is a
@@ -793,7 +829,10 @@ async def accept(ride_id: int, user: dict = Depends(require_driver)):
     if user.get("kyc") != "approved":
         raise HTTPException(403, "Your documents must be approved before you can accept rides.")
     offer = offer_for(ride_id, user)
-    ride = set_status(ride_id, "accepted", ("searching",), driver_id=user["id"])
+    waiting = get_ride(ride_id)
+    fee = business.driver_fee(rides_today(user["id"]) + 1, waiting["vehicle"],
+                              waiting["quote"].get("business") or business_assumptions()) if waiting else 0.0
+    ride = set_status(ride_id, "accepted", ("searching",), driver_id=user["id"], driver_fee=fee)
     if ride is None:
         raise HTTPException(409, "This ride is no longer available.")
     if user["id"] in hub.drivers:
@@ -1651,7 +1690,31 @@ def business_assumptions() -> dict:
 def economics_of(ride: dict) -> dict:
     quote = ride["quote"]
     return business.ride_economics(ride["fare"], ride["km"], ride["vehicle"], quote.get("normal_fare"),
-                                   quote.get("business") or business_assumptions())
+                                   quote.get("business") or business_assumptions(),
+                                   driver_fee=ride.get("driver_fee") or 0.0, booking=quote.get("booking_fee", 0.0))
+
+
+# A typical working day per vehicle (demo assumption): trip length and rides a day.
+TYPICAL_DAY = {"erickshaw": (3, 14), "bike": (5, 12), "auto": (5, 10), "cab": (10, 8), "shared": (40, 10)}
+
+
+def driver_day(vehicle: str, assumptions: dict) -> dict:
+    """One driver's day under the daily pass, and what the old commission would have taken."""
+    km, rides = TYPICAL_DAY[vehicle]
+    trip = round(VEHICLES[vehicle]["base"] + VEHICLES[vehicle]["per_km"] * km)
+    booking = business.booking_fee(vehicle, assumptions)
+    fees = sum(business.driver_fee(n, vehicle, assumptions) for n in range(1, rides + 1))
+    per_ride = [business.ride_economics(trip + booking, km, vehicle, trip, assumptions, booking=booking)
+                for _ in range(rides)]
+    old = business.ride_economics(trip, km, vehicle, trip, {**assumptions, "model": "commission"})
+    booking_net = sum(e["booking_fee"] for e in per_ride)
+    costs = sum(e["platform_costs"] for e in per_ride)
+    r = lambda x: round(x, 2)   # noqa: E731
+    return {"km": km, "rides": rides, "trip_fare": trip, "booking_fee": booking, "rider_pays": r((trip + booking) * rides),
+            "driver_fees": r(fees), "booking_revenue": r(booking_net), "raahi_revenue": r(fees + booking_net),
+            "raahi_costs": r(costs), "raahi_profit": r(fees + booking_net - costs),
+            "driver_pays": r(fees), "old_commission": r(old["commission"] * rides),
+            "driver_saves": r(old["commission"] * rides - fees)}
 
 
 @router.get("/admin/business")
@@ -1683,6 +1746,7 @@ def admin_business(admin: dict = Depends(require_admin)):
         })
 
     assumptions = business_assumptions()
+    day = {v: driver_day(v, assumptions) for v in VEHICLES}
     sample = {v: business.ride_economics(VEHICLES[v]["base"] + VEHICLES[v]["per_km"] * 10, 10, v,
                                          VEHICLES[v]["base"] + VEHICLES[v]["per_km"] * 10, assumptions)
               for v in VEHICLES}
@@ -1691,6 +1755,7 @@ def admin_business(admin: dict = Depends(require_admin)):
         "totals": business.summarise(done_econ),
         "by_vehicle": {v: {"label": VEHICLES[v]["label"], **business.summarise(e)} for v, e in by_vehicle.items()},
         "sample_10km": sample,
+        "sample_day": day,
         "rides": recent,
     }
 

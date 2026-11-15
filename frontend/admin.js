@@ -230,6 +230,27 @@ function flowRow(label, value, kind = "") {
   return el("div", { class: "flow-row " + kind }, el("span", {}, label), typeof value === "number" ? money(value) : value);
 }
 
+const isPassModel = () => business.assumptions.model === "subscription";
+
+// Daily pass model: one driver's typical day, next to what the old commission would have taken.
+function dayFlow() {
+  const d = business.sample_day[sampleVehicle], a = business.assumptions;
+  const driverKeeps = d.rider_pays - d.booking_fee * d.rides - d.driver_fees;
+  return [
+    el("div", { class: "muted" }, `A typical day: ${d.rides} rides of ${d.km} km at ${money(d.trip_fare)}`),
+    flowRow("Riders pay", d.rider_pays, "total"),
+    d.booking_fee > 0 && flowRow(`Booking fee (${money(d.booking_fee)} a ride, to Raahi)`, -d.booking_fee * d.rides, "sub"),
+    flowRow(`Daily pass ${money(a.daily_pass[sampleVehicle])} + ${money(a.per_ride_fee[sampleVehicle])} a ride after ${a.free_rides}`, -d.driver_fees, "sub"),
+    flowRow("Driver keeps (before fuel and GST)", driverKeeps, "total"),
+    flowRow("The old commission would have taken", d.old_commission, "sub"),
+    flowRow("Driver saves a day", signed(d.driver_saves), "total"),
+    el("div", { class: "muted", style: "margin-top:8px" }, "Raahi's side of the same day"),
+    flowRow("Pass, per-ride and booking fees", d.raahi_revenue),
+    flowRow("Payments, insurance, operations", -d.raahi_costs, "sub"),
+    flowRow("Raahi profit for this driver's day", signed(d.raahi_profit), "total"),
+  ];
+}
+
 // One ride, top to bottom: what the rider pays, and who ends up with each part of it.
 function renderFlow() {
   const e = business.sample_10km[sampleVehicle];
@@ -237,6 +258,8 @@ function renderFlow() {
     type: "button", class: "chip", "aria-pressed": String(v === sampleVehicle),
     onclick: () => { sampleVehicle = v; renderFlow(); },
   }, VEHICLE_NAMES[v] || v)));
+  $("biz-flow-title").textContent = isPassModel() ? "How one driver's day makes money" : "How one ride makes money";
+  if (isPassModel()) { fill($("biz-flow"), ...dayFlow()); return; }
   fill($("biz-flow"),
     el("div", { class: "muted" }, `A 10 km ${(VEHICLE_NAMES[sampleVehicle] || sampleVehicle).toLowerCase()} trip at the normal fare`),
     flowRow("Rider pays", e.fare, "total"),
@@ -261,7 +284,7 @@ function renderBusinessTotals() {
   fill($("biz-totals"),
     tile("Completed rides", s.rides.toLocaleString("en-IN")),
     tile("Gross bookings", money(s.fare), "What riders paid"),
-    tile("Raahi revenue", money(s.commission), "Commission"),
+    tile("Raahi revenue", money(s.revenue), isPassModel() ? "Daily passes, per-ride and booking fees" : "Commission"),
     tile("Raahi costs", money(s.platform_costs), "Payments, insurance, operations"),
     tile("Net profit", signed(s.profit), `${s.margin_pct}% of bookings`),
     tile("Profit per ride", signed(s.avg_profit), `Average fare ${money(s.avg_fare)}`),
@@ -277,7 +300,7 @@ function renderBusinessVehicles() {
     el("thead", {}, el("tr", {}, el("th", {}, "Vehicle"), ["Rides", "Bookings", "Revenue", "Profit", "Per ride", "Margin"].map(h => el("th", { class: "num" }, h)))),
     el("tbody", {}, rows.length ? rows.map(([, s]) => el("tr", {},
       el("td", {}, s.label), el("td", { class: "num" }, String(s.rides)), el("td", { class: "num" }, money(s.fare)),
-      el("td", { class: "num" }, money(s.commission)), el("td", { class: "num" }, signed(s.profit)),
+      el("td", { class: "num" }, money(s.revenue)), el("td", { class: "num" }, signed(s.profit)),
       el("td", { class: "num" }, signed(s.avg_profit)), el("td", { class: "num" }, `${s.margin_pct}%`)))
       : el("tr", {}, el("td", { colSpan: 7, class: "muted" }, "No completed rides yet."))));
 }
@@ -287,7 +310,8 @@ const RIDE_COLUMNS = [
   ["#", r => r.id], ["Trip", r => r.trip], ["Vehicle", r => r.label], ["Status", r => r.status.replace("_", " ")],
   ["km", r => r.km, true], ["×", r => r.multiplier.toFixed(2), true],
   ["Fare", r => r.economics.fare, true, true], ["GST", r => r.economics.gst, true, true],
-  ["Commission", r => r.economics.commission, true, true], ["Driver payout", r => r.economics.driver_payout, true, true],
+  ["Raahi revenue", r => r.economics.revenue, true, true], ["Driver fee", r => r.economics.driver_fee, true, true],
+  ["Driver payout", r => r.economics.driver_payout, true, true],
   ["Driver fuel", r => r.economics.driver_fuel, true, true], ["Driver net", r => r.economics.driver_net, true, true],
   ["Raahi costs", r => r.economics.platform_costs, true, true], ["Profit", r => r.economics.profit, true, true],
   ["Margin", r => `${r.economics.margin_pct}%`, true],
@@ -323,17 +347,31 @@ function renderBusinessForm() {
     pickup_km: number("biz-pickup", a.pickup_km, 20, 0.1),
   };
   const commission = Object.fromEntries(Object.entries(a.commission_pct).map(([v, x]) => [v, number(`biz-com-${v}`, x, 50)]));
+  const perVehicle = (key, prefix, max, step = 1) => Object.fromEntries(Object.entries(a[key]).map(([v, x]) => [v, number(`${prefix}-${v}`, x, max, step)]));
+  const pass = perVehicle("daily_pass", "biz-pass", 1000), perRide = perVehicle("per_ride_fee", "biz-perride", 200),
+        booking = perVehicle("booking_fee", "biz-booking", 100, 0.5);
+  const model = el("select", { id: "biz-model" },
+    el("option", { value: "subscription", selected: a.model === "subscription" }, "Daily pass, zero commission"),
+    el("option", { value: "commission", selected: a.model === "commission" }, "Commission on each ride"));
+  const freeRides = number("biz-free", a.free_rides, 100, 1);
   const fuel = Object.fromEntries(Object.entries(a.fuel_per_km).map(([v, x]) => [v, number(`biz-fuel-${v}`, x, 50, 0.1)]));
   const note = el("div", { class: "muted", role: "status" });
   const values = inputs => Object.fromEntries(Object.entries(inputs).map(([k, input]) => [k, +input.value]));
 
   fill($("biz-form"),
     el("h3", {}, "Business assumptions"),
+    el("div", { class: "biz-form-grid" }, field("Model for new rides", model), field("Rides a day the pass covers", freeRides)),
+    el("div", { class: "muted" }, "Daily pass ₹ by vehicle (charged with the driver's first ride of the day)"),
+    el("div", { class: "biz-form-grid" }, Object.entries(pass).map(([v, input]) => field(VEHICLE_NAMES[v] || v, input))),
+    el("div", { class: "muted" }, "Fee ₹ per ride after the covered rides"),
+    el("div", { class: "biz-form-grid" }, Object.entries(perRide).map(([v, input]) => field(VEHICLE_NAMES[v] || v, input))),
+    el("div", { class: "muted" }, "Booking fee ₹ the rider pays, by vehicle"),
+    el("div", { class: "biz-form-grid" }, Object.entries(booking).map(([v, input]) => field(VEHICLE_NAMES[v] || v, input))),
     el("div", { class: "biz-form-grid" },
       field("GST %", general.gst_pct), field("Payment fee %", general.payment_pct),
       field("Insurance ₹/ride", general.insurance_per_ride), field("Operations ₹/ride", general.ops_per_ride),
       field("Drive to pickup, km", general.pickup_km)),
-    el("div", { class: "muted" }, "Raahi commission % by vehicle"),
+    el("div", { class: "muted" }, "Raahi commission % by vehicle (commission model only)"),
     el("div", { class: "biz-form-grid" }, Object.entries(commission).map(([v, input]) => field(VEHICLE_NAMES[v] || v, input))),
     el("div", { class: "muted" }, "Driver fuel or charging ₹/km by vehicle"),
     el("div", { class: "biz-form-grid" }, Object.entries(fuel).map(([v, input]) => field(VEHICLE_NAMES[v] || v, input))),
@@ -342,7 +380,8 @@ function renderBusinessForm() {
   $("biz-form").onsubmit = async event => {
     event.preventDefault();
     try {
-      await api("/admin/business", { method: "PUT", body: { ...values(general), commission_pct: values(commission), fuel_per_km: values(fuel) } });
+      await api("/admin/business", { method: "PUT", body: { ...values(general), commission_pct: values(commission), fuel_per_km: values(fuel),
+        model: model.value, free_rides: +freeRides.value, daily_pass: values(pass), per_ride_fee: values(perRide), booking_fee: values(booking) } });
       note.textContent = "Saved. New rides use these rates; past rides keep theirs.";
       await refreshBusiness();
     } catch (e) { note.textContent = e.message; }

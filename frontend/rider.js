@@ -388,6 +388,8 @@ function renderOptions(results, error, animate = false) {
     el("div", { class: "muted" }, `${weatherIcon(quote.weather)} ${quote.region_name} · ${quote.weather}${quote.road_closed ? " · road closure" : ""}. ${quote.routed ? "Road route and distance from OpenStreetMap." : "Distance is estimated."}`),
     buttons,
     comparisonCard(current),
+    quote.zero_commission && el("div", { class: "muted zero-commission" }, "💚 " + t("Zero commission: the full fare goes to your driver.")
+      + (current.booking_fee ? ` ${t("Includes a")} ${rupees(current.booking_fee)} ${t("booking fee")}.` : "")),
     el("div", { class: "muted" }, t("Demo payment: pay the driver directly")),
     el("button", { type: "button", id: "book", onclick: async () => {
       askToNotify();

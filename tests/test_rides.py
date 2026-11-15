@@ -119,8 +119,9 @@ class RideAppTests(unittest.TestCase):
             econ = row["economics"]
             self.assertFalse(row["counted"])          # not completed, so not in the profit totals
             self.assertAlmostEqual(econ["fare"], ride["fare"])
-            self.assertAlmostEqual(econ["gst"] + econ["commission"] + econ["driver_payout"], econ["fare"], places=1)
-            self.assertAlmostEqual(econ["profit"], econ["commission"] - econ["platform_costs"], places=1)
+            # Every rupee goes to GST, Raahi (commission or pass fees) or the driver.
+            self.assertAlmostEqual(econ["gst"] + econ["revenue"] + econ["driver_payout"], econ["fare"], places=1)
+            self.assertAlmostEqual(econ["profit"], econ["revenue"] - econ["platform_costs"], places=1)
             self.assertIn("cab", report["sample_10km"])
         finally:
             self.client.post(f"/api/rides/{ride['id']}/cancel", headers=rider)
@@ -132,12 +133,13 @@ class RideAppTests(unittest.TestCase):
         try:
             bad = self.client.put("/api/admin/business", headers=self.admin, json={"commission_pct": {"cab": 90}})
             self.assertEqual(bad.status_code, 422)
-            ok = self.client.put("/api/admin/business", headers=self.admin, json={"commission_pct": {"cab": 30}})
+            ok = self.client.put("/api/admin/business", headers=self.admin, json={"model": "commission", "commission_pct": {"cab": 30}})
             self.assertEqual(ok.status_code, 200, ok.text)
             after = self.book(rider)
             self.client.post(f"/api/rides/{after['id']}/cancel", headers=rider)
             rows = {r["id"]: r for r in self.client.get("/api/admin/business", headers=self.admin).json()["rides"]}
-            self.assertEqual(rows[before["id"]]["economics"]["commission_pct"], 20.0)
+            self.assertEqual(rows[before["id"]]["economics"]["model"], "subscription")     # booked under the daily pass
+            self.assertEqual(rows[before["id"]]["economics"]["commission_pct"], 0.0)
             self.assertEqual(rows[after["id"]]["economics"]["commission_pct"], 30.0)
         finally:
             appdb.set_setting("business_model", business.DEFAULT_ASSUMPTIONS)
@@ -919,7 +921,7 @@ class FareTests(unittest.TestCase):
 
 class BusinessModelTests(unittest.TestCase):
     def test_every_rupee_of_the_fare_is_accounted_for(self):
-        e = business.ride_economics(105, 10, "cab", 100, business.DEFAULT_ASSUMPTIONS)
+        e = business.ride_economics(105, 10, "cab", 100, {**business.DEFAULT_ASSUMPTIONS, "model": "commission"})
         self.assertAlmostEqual(e["gst"], 5.0)                 # 5% GST inside a ₹105 fare
         self.assertAlmostEqual(e["commission"], 20.0)         # 20% of the ₹100 net fare
         self.assertAlmostEqual(e["driver_payout"], 80.0)

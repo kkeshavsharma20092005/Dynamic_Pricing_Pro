@@ -247,6 +247,7 @@ ADDED_COLUMNS = [
     ("rides", "pay_token", "TEXT"),
     ("rides", "paid_at", "REAL"),
     ("rides", "payment_method", "TEXT"),
+    ("rides", "driver_fee", "REAL"),          # daily pass or per-ride fee the driver owed for this ride
 ]
 
 
