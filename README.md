@@ -61,6 +61,19 @@ Nobody can sign up as an admin.
 Creating an account does not sign you in: you then log in with your number and password. A login
 lasts until the browser tab closes (a reload keeps it), so coming back to the app asks for credentials again.
 
+### Sign-up OTP (SMS or email)
+
+Creating an account asks "How would you like to receive your OTP?": a 6-digit code by SMS to the mobile
+number, or by email. The account is created only once the code is verified. Codes last 5 minutes, a new
+one can be sent after 30 seconds, and 5 wrong tries end a code. Pending codes are kept in memory, hashed,
+so no database change was needed (`backend/signup_otp.py`).
+
+Email codes go through Brevo like every other email. SMS codes need Twilio (`TWILIO_ACCOUNT_SID`,
+`TWILIO_AUTH_TOKEN`, `TWILIO_FROM`, see `backend/sms.py`); commercial SMS to Indian numbers also needs DLT
+registration. Locally, an unsent SMS or email is printed to the server log, so the flow can be tried
+without either. On Render without Twilio, choosing SMS tells the rider to use email instead, rather than
+promising a code that never arrives. `SIGNUP_OTP=0` turns the check off (the test suite does this).
+
 ### Forgot password (email codes)
 
 Sign-up asks for an email address. **Forgot password?** on the login page emails a 6-digit code to

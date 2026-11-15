@@ -623,3 +623,6 @@ body.theme-fade, body.theme-fade * {
 /* The optional house number / gate line under each address search. */
 .details-input { margin-top: -4px; }
 .in-use { font-size: 13px; line-height: 1.4; }
+
+/* The two "receive your OTP by" choices on sign-up. */
+.otp-choice .muted { font-weight: 400; }

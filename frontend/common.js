@@ -20,6 +20,11 @@ const STRINGS = {
     "Use my location": "मेरी लोकेशन", "House no., block or gate (optional)": "मकान नंबर, ब्लॉक या गेट (वैकल्पिक)",
     "Finding your exact location…": "आपकी सटीक लोकेशन खोज रहे हैं…", "Location accurate to about": "लोकेशन लगभग इतनी सटीक है:",
     "Tap the map to correct it.": "ठीक करने के लिए मैप पर टैप करें।", "Type the place name…": "जगह का नाम लिखिए…",
+    "Verify your account": "अपना खाता सत्यापित करें", "Verify and create account": "सत्यापित करें और खाता बनाएं",
+    "How would you like to receive your OTP?": "आप अपना OTP कैसे पाना चाहेंगे?", "Verify via SMS": "SMS से सत्यापित करें",
+    "Verify via Email": "ईमेल से सत्यापित करें", "Enter the 6-digit OTP": "6 अंकों का OTP डालें",
+    "The OTP works for 5 minutes.": "OTP 5 मिनट तक मान्य है।", "Resend OTP in": "OTP दोबारा भेजें", "Resend OTP": "OTP दोबारा भेजें",
+    "Use the other option": "दूसरा तरीका चुनें", "Back to edit details": "जानकारी बदलने के लिए वापस जाएं",
     "Using your current location:": "आपकी मौजूदा लोकेशन इस्तेमाल हो रही है:", "Pickup in use:": "इस्तेमाल हो रहा पिकअप:",
     "Drop-off in use:": "इस्तेमाल हो रहा ड्रॉप:", "accurate to about": "लगभग इतनी सटीक:", "Map pin": "मैप पिन", "Tap the map to set a pin": "मैप पर टैप करके जगह चुनें",
     "See fares": "किराया देखें", "Book": "बुक करें", "Cancel ride": "राइड रद्द करें",
@@ -437,21 +442,29 @@ function showLogout() {
 // role: the account type this page is for. extraFields: inputs shown only on sign-up.
 // Modes: log in, create an account, ask for a reset code, set a new password with the code.
 // Creating an account or a new password never signs in: the user logs in with it next.
-const AUTH_TITLES = { login: "Log in", signup: "Create account", forgot: "Forgot password", reset: "Set a new password" };
-const AUTH_BUTTONS = { login: "Log in", signup: "Create account", forgot: "Email me a code", reset: "Save new password" };
+const AUTH_TITLES = { login: "Log in", signup: "Create account", forgot: "Forgot password", reset: "Set a new password",
+                      verify: "Verify your account" };
+const AUTH_BUTTONS = { login: "Log in", signup: "Create account", forgot: "Email me a code", reset: "Save new password",
+                       verify: "Verify and create account" };
+const OTP_RESEND_SECONDS = 30;
+const maskPhone = phone => `+91 ******${phone.slice(-4)}`;
+const maskEmail = email => { const [name, domain] = email.split("@"); return `${name.slice(0, 2)}${"*".repeat(Math.max(name.length - 2, 3))}@${domain}`; };
 
 function renderAuth(root, role, onDone, extraFields = () => []) {
   let mode = "login", note = "", phoneValue = "";
+  // Sign-up keeps its details while the person verifies the number or email by OTP.
+  let signup = null, otpSent = null, resendTimer = null;
   const canReset = role !== "admin";
   root.parentElement.insertBefore(authHero(role), root);
   let switched = false;
   const go = (next, message = "") => { mode = next; note = message; switched = true; draw(); };
 
   const draw = () => {
+    clearInterval(resendTimer);
     root.replaceChildren();
     const error = el("div", { class: "error", role: "alert" });
-    const name = el("input", { id: "auth-name", autocomplete: "name", required: true, minLength: 2 });
-    const email = el("input", { id: "auth-email", type: "email", autocomplete: "email", required: true, maxLength: 254, placeholder: "name@gmail.com" });
+    const name = el("input", { id: "auth-name", autocomplete: "name", required: true, minLength: 2, value: signup ? signup.name : "" });
+    const email = el("input", { id: "auth-email", type: "email", autocomplete: "email", required: true, maxLength: 254, placeholder: "name@gmail.com", value: signup ? signup.email : "" });
     const phone = el("input", { id: "auth-phone", inputMode: "numeric", autocomplete: "tel-national", pattern: "[6-9][0-9]{9}", required: true, maxLength: 10, placeholder: "9xxxxxxxxx", value: phoneValue });
     const choosing = mode === "signup" || mode === "reset";
     const password = el("input", { id: "auth-password", type: "password", required: true, minLength: choosing ? 8 : 1, autocomplete: choosing ? "new-password" : "current-password" });
@@ -471,9 +484,14 @@ function renderAuth(root, role, onDone, extraFields = () => []) {
           hideSplash();
         }
       } else if (mode === "signup") {
-        const result = await api("/register", { method: "POST", body: {
-          phone: phone.value, name: name.value, email: email.value, password: password.value, role,
-          ...Object.fromEntries(extras.map(x => [x.key, x.input.value])) } });
+        // The account is created only after the OTP is verified (next step).
+        signup = { phone: phone.value, name: name.value, email: email.value, password: password.value, role,
+                   ...Object.fromEntries(extras.map(x => [x.key, x.input.value])) };
+        otpSent = null;
+        go("verify");
+      } else if (mode === "verify") {
+        const result = await api("/register", { method: "POST", body: { ...signup, otp: code.value } });
+        signup = otpSent = null;
         go("login", result.message);
       } else if (mode === "forgot") {
         go("reset", (await api("/password/forgot", { method: "POST", body: { phone: phone.value, role } })).message);
@@ -484,6 +502,34 @@ function renderAuth(root, role, onDone, extraFields = () => []) {
     };
 
     const field = (id, label, input) => el("div", {}, el("label", { htmlFor: id }, t(label)), input);
+
+    // "How would you like to receive your OTP?": SMS to the number, or email.
+    const sendCode = async (channel, button) => {
+      error.textContent = "";
+      button.disabled = true;
+      try {
+        const result = await api("/register/otp", { method: "POST", body: { ...signup, channel } });
+        otpSent = { channel, at: Date.now() };
+        go("verify", result.message);
+      } catch (e) {
+        error.textContent = e.message;
+        button.disabled = false;
+      }
+    };
+    const otpChoice = (channel, icon, label, to) => {
+      const button = el("button", { type: "button", class: "secondary otp-choice", onclick: () => sendCode(channel, button) },
+        el("span", { "aria-hidden": "true" }, icon), " ", t(label), el("span", { class: "muted" }, ` · ${to}`));
+      return button;
+    };
+    const resend = el("button", { type: "button", class: "linkish", disabled: true, onclick: () => otpSent && sendCode(otpSent.channel, resend) });
+    const tick = () => {
+      const left = otpSent ? Math.ceil(OTP_RESEND_SECONDS - (Date.now() - otpSent.at) / 1000) : 0;
+      resend.disabled = left > 0;
+      resend.textContent = left > 0 ? `${t("Resend OTP in")} ${left}s` : t("Resend OTP");
+      if (left <= 0) clearInterval(resendTimer);
+    };
+    if (mode === "verify" && otpSent) { tick(); resendTimer = setInterval(tick, 1000); }
+    const choosingChannel = mode === "verify" && !otpSent;
     const form = el("form", {
       class: "center stack",
       onsubmit: async event => {
@@ -499,14 +545,23 @@ function renderAuth(root, role, onDone, extraFields = () => []) {
       note && el("div", { class: "auth-note", role: "status" }, t(note)),
       mode === "forgot" && el("p", { class: "muted" }, t("Enter your mobile number. We will email a 6-digit code to the address on your account.")),
       mode === "signup" && field("auth-name", "Your name", name),
-      field("auth-phone", "Mobile number", el("div", { class: "phone-field" }, el("span", {}, "+91"), phone)),
+      mode !== "verify" && field("auth-phone", "Mobile number", el("div", { class: "phone-field" }, el("span", {}, "+91"), phone)),
       mode === "signup" && field("auth-email", "Email (for password reset)", email),
       mode === "reset" && field("auth-code", "Code from your email", code),
-      mode !== "forgot" && field("auth-password", mode === "reset" ? "New password" : "Password", passwordField(password)),
+      choosingChannel && el("p", {}, t("How would you like to receive your OTP?")),
+      choosingChannel && otpChoice("sms", "📱", "Verify via SMS", maskPhone(signup.phone)),
+      choosingChannel && otpChoice("email", "✉️", "Verify via Email", maskEmail(signup.email)),
+      mode === "verify" && otpSent && field("auth-code", "Enter the 6-digit OTP", code),
+      mode === "verify" && otpSent && el("p", { class: "muted" }, t("The OTP works for 5 minutes.")),
+      mode !== "forgot" && mode !== "verify" && field("auth-password", mode === "reset" ? "New password" : "Password", passwordField(password)),
       mode === "login" && canReset && el("button", { type: "button", class: "linkish forgot-link", onclick: () => go("forgot") }, t("Forgot password?")),
       extras.map(x => el("div", {}, el("label", { htmlFor: x.input.id }, x.label), x.input)),
       error,
-      submit,
+      !choosingChannel && submit,
+      mode === "verify" && el("div", { class: "auth-links" },
+        otpSent && resend,
+        otpSent && el("button", { type: "button", class: "linkish", onclick: () => { otpSent = null; go("verify"); } }, t("Use the other option")),
+        el("button", { type: "button", class: "linkish", onclick: () => go("signup") }, t("Back to edit details"))),
       mode === "login" && role !== "admin" && el("button", { type: "button", class: "linkish", onclick: () => go("signup") }, t("New here? Create an account")),
       mode === "signup" && el("button", { type: "button", class: "linkish", onclick: () => go("login") }, t("Have an account? Log in")),
       (mode === "forgot" || mode === "reset") && el("div", { class: "auth-links" },
@@ -515,7 +570,7 @@ function renderAuth(root, role, onDone, extraFields = () => []) {
     );
     root.append(form);
     // Move focus only after a switch between modes, not on page load (it would open the phone keyboard).
-    if (switched) (mode === "reset" ? code : mode === "signup" ? name : phone.value ? password : phone).focus({ preventScroll: true });
+    if (switched && !(mode === "verify" && !otpSent)) (mode === "reset" || mode === "verify" ? code : mode === "signup" ? name : phone.value ? password : phone).focus({ preventScroll: true });
   };
   draw();
 }

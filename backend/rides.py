@@ -30,6 +30,8 @@ import jkinfo
 import localities
 import mailer
 import placesdb
+import signup_otp
+import sms
 from config import OUTPUT_DIR, REGIONS
 from fares import (DEFAULT_RIVAL_RATES, VEHICLES, available_vehicles, default_conditions,
                    price_option)
@@ -102,6 +104,11 @@ class RegisterBody(BaseModel):
     email: str = Field(..., max_length=254)
     role: str = "rider"
     vehicle: str | None = None
+    otp: str | None = Field(None, max_length=6)       # the code from /register/otp
+
+
+class SignupOtpBody(RegisterBody):
+    channel: str                                      # "sms" or "email": where the code goes
 
 
 class LoginBody(BaseModel):
@@ -191,8 +198,9 @@ def welcome_message(name: str, role: str) -> tuple[str, str]:
             f"number and password to book your first ride.\n\nSafe travels,\nTeam Raahi")
 
 
-@router.post("/register")
-def register(body: RegisterBody, background: BackgroundTasks):
+def check_signup(body: RegisterBody) -> str:
+    """The checks a new account must pass, before a code is sent and again before it is created.
+    Returns the email address in its stored form."""
     if not re.fullmatch(r"[6-9]\d{9}", body.phone):
         raise HTTPException(422, "Enter a valid 10-digit mobile number.")
     if body.role not in ("rider", "driver"):
@@ -202,11 +210,62 @@ def register(body: RegisterBody, background: BackgroundTasks):
     email = body.email.strip().lower()
     if not EMAIL_PATTERN.fullmatch(email):
         raise HTTPException(422, "Enter a valid email address.")
+    return email
+
+
+def otp_failure(error: signup_otp.OtpError) -> HTTPException:
+    return HTTPException(error.status, error.message)
+
+
+@router.post("/register/otp")
+def register_otp(body: SignupOtpBody):
+    """Send a 6-digit code to the new account's mobile number (SMS) or email, as the person chose."""
+    email = check_signup(body)
+    if body.channel not in ("sms", "email"):
+        raise HTTPException(422, "Choose SMS or email for your code.")
+    # Locally an unsent SMS is printed to the log for testing; on the live site that would be a
+    # code nobody receives, so without Twilio set up the rider is told to use email instead.
+    if body.channel == "sms" and not sms.configured() and os.environ.get("RENDER"):
+        raise HTTPException(503, "SMS codes aren't available yet. Please choose Verify via Email.")
+    if appdb.find_user(body.phone, body.role):
+        raise HTTPException(409, f"This number already has a {body.role} account.")
+    to = body.phone if body.channel == "sms" else email
+    try:
+        code = signup_otp.issue(body.phone, body.role, body.channel, to)
+    except signup_otp.OtpError as error:
+        raise otp_failure(error)
+    minutes = signup_otp.OTP_SECONDS // 60
+    text = (f"{code} is your Raahi verification code. It works for {minutes} minutes. "
+            f"Do not share it with anyone.")
+    try:
+        if body.channel == "sms":
+            sms.send(body.phone, f"Raahi: {text}")
+        else:
+            mailer.send(email, "Your Raahi verification code",
+                        f"Hello {body.name.strip().split()[0]},\n\n{text}\n\n"
+                        f"If you did not try to create a Raahi account, ignore this email.\n\nTeam Raahi")
+    except (sms.SmsError, mailer.MailError):
+        signup_otp.forget(body.phone, body.role)
+        raise HTTPException(503, "We could not send the code right now. Try again, or choose the other option.")
+    return {"message": f"We sent a 6-digit code to {signup_otp.mask(body.channel, to)}.",
+            "channel": body.channel, "to": signup_otp.mask(body.channel, to),
+            "expires_in": signup_otp.OTP_SECONDS, "resend_in": signup_otp.RESEND_SECONDS}
+
+
+@router.post("/register")
+def register(body: RegisterBody, background: BackgroundTasks):
+    email = check_signup(body)
+    if signup_otp.required():
+        try:
+            signup_otp.verify(body.phone, body.role, body.otp, email)
+        except signup_otp.OtpError as error:
+            raise otp_failure(error)
     try:
         user_id = appdb.create_user(body.phone, body.name.strip(), body.role, body.password,
                                     body.vehicle if body.role == "driver" else None, email)
     except appdb.IntegrityError:
         raise HTTPException(409, f"This number already has a {body.role} account.")
+    signup_otp.forget(body.phone, body.role)
     background.add_task(mailer.send_quietly, email, *welcome_message(body.name.strip(), body.role))
     # No session here: a new account logs in with its credentials like any other.
     return {"user": public_user(appdb.get_user(user_id)),
