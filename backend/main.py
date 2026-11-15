@@ -20,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 import appdb
 import kyc
 import payments
+import payouts
 import rides
 import voice
 from config import METRICS_JSON, MODEL_PKL, PRODUCTS
@@ -80,6 +81,7 @@ app.add_middleware(
 app.include_router(rides.router)
 app.include_router(kyc.router)
 app.include_router(payments.router)
+app.include_router(payouts.router)
 app.include_router(voice.router)
 
 

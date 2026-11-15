@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 import appdb
 import mailer
+import payouts
 import sms
 from rides import current_user, hub, public_user, require_admin, show_plate
 
@@ -44,6 +45,10 @@ class KycBody(BaseModel):
     licence_image: str | None = Field(None, max_length=MAX_IMAGE_CHARS)
     rc_image: str | None = Field(None, max_length=MAX_IMAGE_CHARS)       # vehicle registration certificate
     plate: str | None = Field(None, max_length=20)
+    # Where a driver's instant payouts go: a UPI ID, or a bank account with IFSC.
+    upi: str | None = Field(None, max_length=270)
+    account_number: str | None = Field(None, max_length=30)
+    ifsc: str | None = Field(None, max_length=15)
     consent: bool = False
 
 
@@ -105,8 +110,13 @@ async def submit(body: KycBody, background: BackgroundTasks, user: dict = Depend
     for image in (body.id_image, body.selfie, licence, rc):
         if image is not None and not IMAGE.fullmatch(image):
             raise HTTPException(422, "Upload the photos as JPEG, PNG or WebP images.")
+    payout_account = None
+    if kind == "driver" and (body.upi or body.account_number or body.ifsc):
+        payout_account = payouts.clean_account(body.upi, body.account_number, body.ifsc, user["name"])
 
     appdb.save_verification(user["id"], kind, body.document, body.id_image, body.selfie, licence, plate, rc)
+    if payout_account:
+        payouts.save_account(user["id"], payout_account)
     for admin_id in list(hub.admins):
         await hub.send(admin_id, {"type": "verification", "name": user["name"], "role": user["role"]})
     updated = appdb.get_user(user["id"])

@@ -235,20 +235,84 @@ const isPassModel = () => business.assumptions.model === "subscription";
 // Daily pass model: one driver's typical day, next to what the old commission would have taken.
 function dayFlow() {
   const d = business.sample_day[sampleVehicle], a = business.assumptions;
-  const driverKeeps = d.rider_pays - d.booking_fee * d.rides - d.driver_fees;
   return [
-    el("div", { class: "muted" }, `A typical day: ${d.rides} rides of ${d.km} km at ${money(d.trip_fare)}`),
-    flowRow("Riders pay", d.rider_pays, "total"),
-    d.booking_fee > 0 && flowRow(`Booking fee (${money(d.booking_fee)} a ride, to Raahi)`, -d.booking_fee * d.rides, "sub"),
-    flowRow(`Daily pass ${money(a.daily_pass[sampleVehicle])} + ${money(a.per_ride_fee[sampleVehicle])} a ride after ${a.free_rides}`, -d.driver_fees, "sub"),
-    flowRow("Driver keeps (before fuel and GST)", driverKeeps, "total"),
-    flowRow("The old commission would have taken", d.old_commission, "sub"),
-    flowRow("Driver saves a day", signed(d.driver_saves), "total"),
+    el("div", { class: "muted" }, `A ${d.rides}-ride day: ${d.km} km trips at ${money(d.trip_fare)}, built from the settings below`),
+    flowRow("Riders pay (fares + booking fees + GST)", d.rider_pays, "total"),
+    flowRow(`Booking fees (${money(d.booking_fee)} a ride, to Raahi)`, -d.booking_fee * d.rides, "sub"),
+    flowRow(`Daily pass ${money(a.daily_pass[sampleVehicle])} + ${money(a.per_ride_fee[sampleVehicle])} a ride after ${a.free_rides}, off the payouts`, -d.driver_fees, "sub"),
+    flowRow("Instant payouts to the driver (before fuel)", d.driver_gets, "total"),
+    flowRow("A commission app would have taken", d.old_commission, "sub"),
+    flowRow("Driver earns more than on a commission app", signed(d.driver_saves), "total"),
     el("div", { class: "muted", style: "margin-top:8px" }, "Raahi's side of the same day"),
-    flowRow("Pass, per-ride and booking fees", d.raahi_revenue),
-    flowRow("Payments, insurance, operations", -d.raahi_costs, "sub"),
-    flowRow("Raahi profit for this driver's day", signed(d.raahi_profit), "total"),
+    flowRow(`Riders pay GST on top (${a.fare_gst_to_rider ? `${a.fare_gst_pct}% on fare + ` : ""}${a.raahi_gst_pct}% on booking fee), kept for the government`, d.gst_payable, "sub"),
+    flowRow("Raahi revenue, net of GST (booking fees + pass and fees less their GST)", d.raahi_revenue),
+    flowRow(`Payments, insurance, operations and ${d.rides} payouts (${money(a.payout_fee)} each)`, -d.raahi_costs, "sub"),
+    flowRow("Raahi profit / driver / day", signed(d.raahi_profit), "total"),
+    el("div", { class: "muted" }, "Before payout fees: ", signed(d.raahi_profit_before_payouts)),
   ];
+}
+
+// Settings that would leave drivers worse off than on a commission app. A warning, never a block.
+function renderBusinessWarnings() {
+  let box = $("biz-warnings");
+  if (!box) {
+    box = el("div", { id: "biz-warnings", class: "stack", role: "status" });
+    $("biz-form").before(box);
+  }
+  const list = business.warnings || [];
+  fill(box, list.length ? el("div", { class: "card warn-box" },
+    el("strong", {}, "⚠️ Check these prices"),
+    list.map(w => el("div", {}, w))) : null, vehicleDayTable(), gstReportCard());
+}
+
+// Every vehicle's 10-ride day, from the settings: revenue net of GST, GST, costs, profit.
+function vehicleDayTable() {
+  if (!isPassModel()) return null;
+  const days = Object.entries(business.sample_day);
+  const head = ["Vehicle", "Rider pays / ride", "Raahi revenue (net of GST)", "GST payable", "Costs (incl. payouts)",
+                "Profit before payout fees", "Profit / driver / day", "Driver earns more vs commission app"];
+  return el("div", { class: "card", style: "overflow-x:auto" },
+    el("h3", {}, `A ${days[0][1].rides}-ride day, by vehicle`),
+    el("table", {},
+      el("thead", {}, el("tr", {}, head.map((h, i) => el("th", { class: i ? "num" : "" }, h)))),
+      el("tbody", {}, days.map(([v, d]) => el("tr", {},
+        el("td", {}, VEHICLE_NAMES[v] || v), el("td", { class: "num" }, money(d.bill.total)),
+        el("td", { class: "num" }, money(d.raahi_revenue)), el("td", { class: "num" }, money(d.gst_payable)),
+        el("td", { class: "num" }, money(d.raahi_costs)), el("td", { class: "num" }, signed(d.raahi_profit_before_payouts)),
+        el("td", { class: "num" }, signed(d.raahi_profit)), el("td", { class: "num" }, signed(d.driver_saves)))))));
+}
+
+// GST collected between two dates, by kind, with a CSV like the ride ledger's.
+function gstReportCard() {
+  const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+  const monthStart = today.slice(0, 8) + "01";
+  const start = el("input", { type: "date", id: "gst-start", value: monthStart });
+  const end = el("input", { type: "date", id: "gst-end", value: today });
+  const out = el("div", { class: "stack", id: "gst-report" });
+  const run = async () => {
+    try {
+      const r = await api(`/admin/gst?start=${start.value}&end=${end.value}`);
+      const T = r.totals;
+      const rows = [["Fare GST collected", T.fare_gst], ["GST on booking fees", T.booking_gst],
+                    ["GST on daily passes", T.pass_gst], ["GST on per-ride fees", T.fee_gst], ["Total GST", T.total]];
+      const keys = ["date", "kind", "ride_id", "fare_gst", "booking_gst", "pass_gst", "fee_gst"];
+      const csv = [keys.join(","), ...r.rows.map(x => keys.map(k => x[k]).join(",")),
+                   ["TOTAL", "", "", T.fare_gst, T.booking_gst, T.pass_gst, T.fee_gst].join(","), `,,,,,,${T.total}`].join("\n");
+      fill(out,
+        el("table", {}, el("tbody", {}, rows.map(([k, v], i) => el("tr", { class: i === rows.length - 1 ? "total" : "" },
+          el("td", {}, k), el("td", { class: "num" }, money(v)))))),
+        el("div", { class: "muted" }, `${r.rows.length} entries from ${r.start} to ${r.end}`),
+        el("a", { href: URL.createObjectURL(new Blob([csv], { type: "text/csv" })), download: `raahi_gst_${r.start}_${r.end}.csv`,
+                  class: "linkish" }, "Download CSV"));
+    } catch (e) { fill(out, el("div", { class: "error" }, e.message)); }
+  };
+  run();
+  return el("div", { class: "card stack" }, el("h3", {}, "GST report"),
+    el("div", { class: "row", style: "flex-wrap:wrap;gap:8px;align-items:end" },
+      el("div", {}, el("label", { htmlFor: "gst-start" }, "From"), start),
+      el("div", {}, el("label", { htmlFor: "gst-end" }, "To"), end),
+      el("button", { type: "button", class: "secondary", style: "max-width:160px", onclick: run }, "Show")),
+    out);
 }
 
 // One ride, top to bottom: what the rider pays, and who ends up with each part of it.
@@ -263,7 +327,7 @@ function renderFlow() {
   fill($("biz-flow"),
     el("div", { class: "muted" }, `A 10 km ${(VEHICLE_NAMES[sampleVehicle] || sampleVehicle).toLowerCase()} trip at the normal fare`),
     flowRow("Rider pays", e.fare, "total"),
-    flowRow(`GST (${business.assumptions.gst_pct}%, to government)`, -e.gst, "sub"),
+    flowRow(`GST (${business.assumptions.commission_gst_pct}%, to government)`, -e.gst, "sub"),
     flowRow("Net fare", e.net_fare),
     flowRow(`Raahi commission (${e.commission_pct}%)`, e.commission, "sub"),
     flowRow("Driver payout", e.driver_payout, "sub"),
@@ -285,11 +349,11 @@ function renderBusinessTotals() {
     tile("Completed rides", s.rides.toLocaleString("en-IN")),
     tile("Gross bookings", money(s.fare), "What riders paid"),
     tile("Raahi revenue", money(s.revenue), isPassModel() ? "Daily passes, per-ride and booking fees" : "Commission"),
-    tile("Raahi costs", money(s.platform_costs), "Payments, insurance, operations"),
+    tile("Raahi costs", money(s.platform_costs), "Payments, insurance, operations, payouts"),
     tile("Net profit", signed(s.profit), `${s.margin_pct}% of bookings`),
     tile("Profit per ride", signed(s.avg_profit), `Average fare ${money(s.avg_fare)}`),
     tile("Drivers took home", money(s.driver_net), `After ${money(s.driver_fuel)} fuel`),
-    tile("GST collected", money(s.gst)),
+    tile("GST payable", money(s.gst), "Fare GST, booking fee GST, GST inside passes and fees"),
     tile("Dynamic pricing effect", signed(s.pricing_effect), "Fares vs. the plain fare card"),
     tile("Loss-making rides", s.loss_rides.toLocaleString("en-IN")));
 }
@@ -342,9 +406,11 @@ function renderBusinessForm() {
   const number = (id, value, max, step = 0.5) => el("input", { id, type: "number", min: 0, max, step, value });
   const field = (label, input) => el("div", {}, el("label", { htmlFor: input.id }, label), input);
   const general = {
-    gst_pct: number("biz-gst", a.gst_pct, 28), payment_pct: number("biz-pay", a.payment_pct, 10, 0.1),
+    raahi_gst_pct: number("biz-gst-raahi", a.raahi_gst_pct, 28), fare_gst_pct: number("biz-gst-fare", a.fare_gst_pct, 28),
+    commission_gst_pct: number("biz-gst-com", a.commission_gst_pct, 28), payment_pct: number("biz-pay", a.payment_pct, 10, 0.1),
     insurance_per_ride: number("biz-ins", a.insurance_per_ride, 100), ops_per_ride: number("biz-ops", a.ops_per_ride, 200),
     pickup_km: number("biz-pickup", a.pickup_km, 20, 0.1),
+    payout_fee: number("biz-payout", a.payout_fee, 50),
   };
   const commission = Object.fromEntries(Object.entries(a.commission_pct).map(([v, x]) => [v, number(`biz-com-${v}`, x, 50)]));
   const perVehicle = (key, prefix, max, step = 1) => Object.fromEntries(Object.entries(a[key]).map(([v, x]) => [v, number(`${prefix}-${v}`, x, max, step)]));
@@ -354,6 +420,8 @@ function renderBusinessForm() {
     el("option", { value: "subscription", selected: a.model === "subscription" }, "Daily pass, zero commission"),
     el("option", { value: "commission", selected: a.model === "commission" }, "Commission on each ride"));
   const freeRides = number("biz-free", a.free_rides, 100, 1);
+  const fareGstToRider = el("input", { id: "biz-gst-torider", type: "checkbox", checked: !!a.fare_gst_to_rider });
+  const gstin = el("input", { id: "biz-gstin", maxLength: 15, value: a.gstin || "", placeholder: "e.g. 01ABCDE1234F1Z5", autocapitalize: "characters" });
   const fuel = Object.fromEntries(Object.entries(a.fuel_per_km).map(([v, x]) => [v, number(`biz-fuel-${v}`, x, 50, 0.1)]));
   const note = el("div", { class: "muted", role: "status" });
   const values = inputs => Object.fromEntries(Object.entries(inputs).map(([k, input]) => [k, +input.value]));
@@ -368,9 +436,13 @@ function renderBusinessForm() {
     el("div", { class: "muted" }, "Booking fee ₹ the rider pays, by vehicle"),
     el("div", { class: "biz-form-grid" }, Object.entries(booking).map(([v, input]) => field(VEHICLE_NAMES[v] || v, input))),
     el("div", { class: "biz-form-grid" },
-      field("GST %", general.gst_pct), field("Payment fee %", general.payment_pct),
+      field("GST % on Raahi's own revenue", general.raahi_gst_pct), field("GST % on fare", general.fare_gst_pct),
+      el("div", {}, el("label", { htmlFor: "biz-gst-torider" }, "Charge fare GST to rider"),
+        el("label", { class: "row", style: "gap:8px;align-items:center" }, fareGstToRider, el("span", { class: "muted" }, "On"))),
+      field("Raahi GSTIN", gstin), field("GST % used by commission apps", general.commission_gst_pct),
+      field("Payment fee %", general.payment_pct),
       field("Insurance ₹/ride", general.insurance_per_ride), field("Operations ₹/ride", general.ops_per_ride),
-      field("Drive to pickup, km", general.pickup_km)),
+      field("Drive to pickup, km", general.pickup_km), field("Instant payout fee ₹ per transfer", general.payout_fee)),
     el("div", { class: "muted" }, "Raahi commission % by vehicle (commission model only)"),
     el("div", { class: "biz-form-grid" }, Object.entries(commission).map(([v, input]) => field(VEHICLE_NAMES[v] || v, input))),
     el("div", { class: "muted" }, "Driver fuel or charging ₹/km by vehicle"),
@@ -381,7 +453,8 @@ function renderBusinessForm() {
     event.preventDefault();
     try {
       await api("/admin/business", { method: "PUT", body: { ...values(general), commission_pct: values(commission), fuel_per_km: values(fuel),
-        model: model.value, free_rides: +freeRides.value, daily_pass: values(pass), per_ride_fee: values(perRide), booking_fee: values(booking) } });
+        model: model.value, free_rides: +freeRides.value, daily_pass: values(pass), per_ride_fee: values(perRide), booking_fee: values(booking),
+        fare_gst_to_rider: fareGstToRider.checked, gstin: gstin.value.trim() } });
       note.textContent = "Saved. New rides use these rates; past rides keep theirs.";
       await refreshBusiness();
     } catch (e) { note.textContent = e.message; }
@@ -396,6 +469,7 @@ async function refreshBusiness({ form = false } = {}) {
   renderBusinessVehicles();
   renderBusinessRides();
   if (form) renderBusinessForm();
+  renderBusinessWarnings();
 }
 
 // Help requests: user-written notes go in through el(), so they cannot inject markup.

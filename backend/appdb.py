@@ -127,17 +127,33 @@ CREATE TABLE IF NOT EXISTS feedback (
     comment TEXT NOT NULL,
     created_at REAL NOT NULL
 );
-CREATE TABLE IF NOT EXISTS pass_payments (
+CREATE TABLE IF NOT EXISTS payout_accounts (
     id INTEGER PRIMARY KEY,
+    driver_id INTEGER NOT NULL UNIQUE REFERENCES users(id),
+    kind TEXT NOT NULL,
+    secret TEXT NOT NULL,
+    masked TEXT NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS payouts (
+    id INTEGER PRIMARY KEY,
+    ride_id INTEGER NOT NULL UNIQUE REFERENCES rides(id),
     driver_id INTEGER NOT NULL REFERENCES users(id),
-    day TEXT NOT NULL,
+    fare REAL NOT NULL,
+    charge REAL NOT NULL,
+    deduction REAL NOT NULL,
     amount REAL NOT NULL,
-    token TEXT NOT NULL UNIQUE,
-    method TEXT,
-    paid_at REAL,
+    still_owed REAL NOT NULL,
+    pass_part REAL NOT NULL DEFAULT 0,
+    fee_part REAL NOT NULL DEFAULT 0,
+    pass_gst REAL NOT NULL DEFAULT 0,
+    fee_gst REAL NOT NULL DEFAULT 0,
+    status TEXT NOT NULL,
+    mode TEXT,
+    reference TEXT,
     created_at REAL NOT NULL
 );
-CREATE INDEX IF NOT EXISTS pass_payments_driver ON pass_payments(driver_id, day);
+CREATE INDEX IF NOT EXISTS payouts_driver ON payouts(driver_id, created_at);
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -259,6 +275,11 @@ ADDED_COLUMNS = [
     ("rides", "paid_at", "REAL"),
     ("rides", "payment_method", "TEXT"),
     ("rides", "driver_fee", "REAL"),          # daily pass or per-ride fee the driver owed for this ride
+    ("rides", "fee_kind", "TEXT"),            # "pass" or "ride_fee": what driver_fee is
+    ("payouts", "pass_part", "REAL NOT NULL DEFAULT 0"),
+    ("payouts", "fee_part", "REAL NOT NULL DEFAULT 0"),
+    ("payouts", "pass_gst", "REAL NOT NULL DEFAULT 0"),
+    ("payouts", "fee_gst", "REAL NOT NULL DEFAULT 0"),
 ]
 
 

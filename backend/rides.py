@@ -405,10 +405,13 @@ def build_quote(body: QuoteBody) -> dict:
                for v in vehicles]
     assumptions = business_assumptions()
     for option in options:
+        # The booking fee is paid by the rider on top of the trip fare and is Raahi's. "fare" is
+        # what the rider pays in all; "driver_fare" is the part that goes to the driver.
         fee = business.booking_fee(option["vehicle"], assumptions)
-        if fee:
-            option["fare"] = round(option["fare"] + fee)
-            option["booking_fee"] = fee
+        option["driver_fare"] = option["fare"]
+        option["booking_fee"] = fee
+        option["bill"] = business.rider_bill(option["fare"], fee, assumptions)      # + GST, in paise
+        option["fare"] = option["bill"]["total"]
     return {
         "pickup": label_point(body.pickup), "dropoff": label_point(body.dropoff),
         "km": route["km"], "minutes": route["minutes"], "path": route["path"], "routed": route["routed"],
@@ -482,6 +485,7 @@ def get_ride(ride_id: int) -> dict | None:
 def ride_view(ride: dict, viewer: dict) -> dict:
     """What this viewer may see. Phone numbers are shared only while a ride is live."""
     view = {k: ride[k] for k in ride if k not in ("rider_id", "driver_id", "pay_token", "paid_at", "payment_method")}
+    view["breakdown"] = fare_breakdown(ride)
     view["payment"] = payment_view(ride, viewer)
     if viewer["role"] != "admin":
         # The commission and cost split is business data, for the admin only.
@@ -507,6 +511,18 @@ def ride_view(ride: dict, viewer: dict) -> dict:
         rider = appdb.get_user(ride["rider_id"])
         view["rider"] = {"name": rider["name"], "phone": rider["phone"] if live else None}
     return view
+
+
+def fare_breakdown(ride: dict) -> dict:
+    """Fare (to the driver) + booking fee (to Raahi) + GST = what the rider pays. Never hidden."""
+    quote = ride["quote"]
+    bill = quote.get("bill")
+    if bill is None:      # rides booked before GST lines: no GST was added
+        booking = quote.get("booking_fee") or 0.0
+        bill = {"driver_fare": round(ride["fare"] - booking, 2), "booking_fee": round(booking, 2), "fare_gst": 0.0,
+                "booking_gst": 0.0, "gst": 0.0, "total": round(ride["fare"], 2), "fare_gst_pct": 0.0,
+                "raahi_gst_pct": 0.0, "fare_gst_on": False}
+    return {**bill, "gstin": business_assumptions()["gstin"] or None}
 
 
 def payment_view(ride: dict, viewer: dict) -> dict | None:
@@ -799,11 +815,6 @@ def day_start() -> float:
     return now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
 
 
-def today_key() -> str:
-    """Today's date in India, the day a driver's pass payments count towards."""
-    return now_ist().strftime("%Y-%m-%d")
-
-
 def rides_today(driver_id: int) -> int:
     """Rides this driver has taken today (Indian time), not counting cancelled ones."""
     with appdb.connect() as conn:
@@ -814,19 +825,16 @@ def rides_today(driver_id: int) -> int:
 
 @router.get("/driver/pass")
 def driver_pass(user: dict = Depends(require_driver)):
-    """Today's daily pass for the driver app: what is owed so far and what the next ride costs."""
+    """Today's daily pass for the driver app. Nothing is paid here: it comes off the payouts."""
     a = business_assumptions()
     vehicle = user.get("vehicle") or "auto"
     taken = rides_today(user["id"])
     with appdb.connect() as conn:
         row = conn.execute("SELECT COALESCE(SUM(driver_fee), 0) AS owed FROM rides WHERE driver_id = ? "
                            "AND status != 'cancelled' AND created_at >= ?", (user["id"], day_start())).fetchone()
-        paid = conn.execute("SELECT COALESCE(SUM(amount), 0) AS paid FROM pass_payments WHERE driver_id = ? "
-                            "AND day = ? AND paid_at IS NOT NULL", (user["id"], today_key())).fetchone()
-    owed, paid = round(float(row["owed"]), 2), round(float(paid["paid"]), 2)
     return {"model": a["model"], "vehicle": vehicle, "daily_pass": a["daily_pass"][vehicle],
             "free_rides": a["free_rides"], "per_ride_fee": a["per_ride_fee"][vehicle],
-            "rides_today": taken, "owed_today": owed, "paid_today": paid, "due_today": round(max(owed - paid, 0.0), 2),
+            "rides_today": taken, "owed_today": round(float(row["owed"]), 2),
             "next_ride_fee": business.driver_fee(taken + 1, vehicle, a)}
 
 
@@ -838,9 +846,10 @@ async def accept(ride_id: int, user: dict = Depends(require_driver)):
         raise HTTPException(403, "Your documents must be approved before you can accept rides.")
     offer = offer_for(ride_id, user)
     waiting = get_ride(ride_id)
-    fee = business.driver_fee(rides_today(user["id"]) + 1, waiting["vehicle"],
-                              waiting["quote"].get("business") or business_assumptions()) if waiting else 0.0
-    ride = set_status(ride_id, "accepted", ("searching",), driver_id=user["id"], driver_fee=fee)
+    nth = rides_today(user["id"]) + 1
+    fee = business.driver_fee(nth, waiting["vehicle"], waiting["quote"].get("business") or business_assumptions()) if waiting else 0.0
+    kind = "pass" if nth == 1 and fee else ("ride_fee" if fee else None)
+    ride = set_status(ride_id, "accepted", ("searching",), driver_id=user["id"], driver_fee=fee, fee_kind=kind)
     if ride is None:
         raise HTTPException(409, "This ride is no longer available.")
     if user["id"] in hub.drivers:
@@ -1697,32 +1706,12 @@ def business_assumptions() -> dict:
 
 def economics_of(ride: dict) -> dict:
     quote = ride["quote"]
-    return business.ride_economics(ride["fare"], ride["km"], ride["vehicle"], quote.get("normal_fare"),
-                                   quote.get("business") or business_assumptions(),
-                                   driver_fee=ride.get("driver_fee") or 0.0, booking=quote.get("booking_fee", 0.0))
-
-
-# A typical working day per vehicle (demo assumption): trip length and rides a day.
-TYPICAL_DAY = {"erickshaw": (3, 14), "bike": (5, 12), "auto": (5, 10), "cab": (10, 8), "shared": (40, 10)}
-
-
-def driver_day(vehicle: str, assumptions: dict) -> dict:
-    """One driver's day under the daily pass, and what the old commission would have taken."""
-    km, rides = TYPICAL_DAY[vehicle]
-    trip = round(VEHICLES[vehicle]["base"] + VEHICLES[vehicle]["per_km"] * km)
-    booking = business.booking_fee(vehicle, assumptions)
-    fees = sum(business.driver_fee(n, vehicle, assumptions) for n in range(1, rides + 1))
-    per_ride = [business.ride_economics(trip + booking, km, vehicle, trip, assumptions, booking=booking)
-                for _ in range(rides)]
-    old = business.ride_economics(trip, km, vehicle, trip, {**assumptions, "model": "commission"})
-    booking_net = sum(e["booking_fee"] for e in per_ride)
-    costs = sum(e["platform_costs"] for e in per_ride)
-    r = lambda x: round(x, 2)   # noqa: E731
-    return {"km": km, "rides": rides, "trip_fare": trip, "booking_fee": booking, "rider_pays": r((trip + booking) * rides),
-            "driver_fees": r(fees), "booking_revenue": r(booking_net), "raahi_revenue": r(fees + booking_net),
-            "raahi_costs": r(costs), "raahi_profit": r(fees + booking_net - costs),
-            "driver_pays": r(fees), "old_commission": r(old["commission"] * rides),
-            "driver_saves": r(old["commission"] * rides - fees)}
+    a = quote.get("business") or business_assumptions()
+    if business.merge(a)["model"] == "subscription":
+        b = fare_breakdown(ride)
+        return business.ride_economics(b["driver_fare"] + b["booking_fee"], ride["km"], ride["vehicle"], quote.get("normal_fare"),
+                                       a, driver_fee=ride.get("driver_fee") or 0.0, booking=b["booking_fee"], bill=b)
+    return business.ride_economics(ride["fare"], ride["km"], ride["vehicle"], quote.get("normal_fare"), a)
 
 
 @router.get("/admin/business")
@@ -1754,7 +1743,7 @@ def admin_business(admin: dict = Depends(require_admin)):
         })
 
     assumptions = business_assumptions()
-    day = {v: driver_day(v, assumptions) for v in VEHICLES}
+    day = {v: business.driver_day(v, assumptions) for v in VEHICLES}
     sample = {v: business.ride_economics(VEHICLES[v]["base"] + VEHICLES[v]["per_km"] * 10, 10, v,
                                          VEHICLES[v]["base"] + VEHICLES[v]["per_km"] * 10, assumptions)
               for v in VEHICLES}
@@ -1764,8 +1753,42 @@ def admin_business(admin: dict = Depends(require_admin)):
         "by_vehicle": {v: {"label": VEHICLES[v]["label"], **business.summarise(e)} for v, e in by_vehicle.items()},
         "sample_10km": sample,
         "sample_day": day,
+        "warnings": business.warnings(assumptions),
         "rides": recent,
     }
+
+
+@router.get("/admin/gst")
+def gst_report(start: str = Query(..., pattern=r"^\d{4}-\d{2}-\d{2}$"), end: str = Query(..., pattern=r"^\d{4}-\d{2}-\d{2}$"),
+               admin: dict = Depends(require_admin)):
+    """GST collected between two dates (Indian time, both included): from riders' bills and from drivers' passes and fees."""
+    try:
+        since = datetime.strptime(start, "%Y-%m-%d").replace(tzinfo=IST).timestamp()
+        until = (datetime.strptime(end, "%Y-%m-%d").replace(tzinfo=IST) + timedelta(days=1)).timestamp()
+    except ValueError:
+        raise HTTPException(422, "Dates must be real dates, like 2026-11-15.")
+    if until <= since:
+        raise HTTPException(422, "The end date is before the start date.")
+    with appdb.connect() as conn:
+        paid = [row_to_ride(r) for r in conn.execute(
+            "SELECT * FROM rides WHERE paid_at >= ? AND paid_at < ? AND payment_method = 'qr_demo' ORDER BY paid_at",
+            (since, until)).fetchall()]
+        outs = [dict(r) for r in conn.execute("SELECT * FROM payouts WHERE created_at >= ? AND created_at < ? ORDER BY created_at",
+                                              (since, until)).fetchall()]
+    rows = []
+    for ride in paid:
+        b = fare_breakdown(ride)
+        rows.append({"date": datetime.fromtimestamp(ride["paid_at"], IST).strftime("%Y-%m-%d"), "kind": "rider bill",
+                     "ride_id": ride["id"], "fare_gst": b["fare_gst"], "booking_gst": b["booking_gst"], "pass_gst": 0.0, "fee_gst": 0.0})
+    for out in outs:
+        if out["pass_gst"] or out["fee_gst"]:
+            rows.append({"date": datetime.fromtimestamp(out["created_at"], IST).strftime("%Y-%m-%d"), "kind": "driver deduction",
+                         "ride_id": out["ride_id"], "fare_gst": 0.0, "booking_gst": 0.0,
+                         "pass_gst": out["pass_gst"], "fee_gst": out["fee_gst"]})
+    keys = ("fare_gst", "booking_gst", "pass_gst", "fee_gst")
+    totals = {k: round(sum(business.paise(r[k]) for r in rows) / 100, 2) for k in keys}
+    totals["total"] = round(sum(business.paise(totals[k]) for k in keys) / 100, 2)
+    return {"start": start, "end": end, "totals": totals, "rows": rows}
 
 
 @router.put("/admin/business")
@@ -1775,7 +1798,7 @@ def set_business(body: dict, admin: dict = Depends(require_admin)):
     except ValueError as error:
         raise HTTPException(422, str(error))
     appdb.set_setting("business_model", clean)
-    return clean
+    return {**clean, "warnings": business.warnings(clean)}
 
 
 @router.get("/admin/simulation")

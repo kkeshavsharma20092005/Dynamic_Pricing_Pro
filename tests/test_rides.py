@@ -829,12 +829,9 @@ class RideAppTests(unittest.TestCase):
         self.assertEqual(self.client.get("/pay/not-a-real-link/qr.svg").status_code, 404)
         self.client.post(f"{url}/advance/completed", headers=driver)
         self.client.post("/api/driver/state", headers=driver, json={"online": False})
-        self.assertEqual(self.client.post(url + "/cash", headers=rider).status_code, 403)
-        self.assertEqual(self.client.post(url + "/cash", headers=self.driver("auto")).status_code, 404)
-        cash = self.client.post(url + "/cash", headers=driver)
-        self.assertEqual(cash.status_code, 200, cash.text)
-        self.assertEqual(cash.json()["payment"]["method"], "cash")
-        self.assertTrue(self.client.get(f"/api/pay/{token}").json()["paid"])
+        # No cash: every ride is paid on Raahi's QR page, so there is no cash route at all.
+        self.assertIn(self.client.post(url + "/cash", headers=driver).status_code, (404, 405))
+        self.assertTrue(self.client.post(f"/api/pay/{token}").json()["paid"])
 
     def test_driver_goes_offline_when_the_connection_drops(self):
         driver = self.driver()
@@ -926,7 +923,7 @@ class BusinessModelTests(unittest.TestCase):
         self.assertAlmostEqual(e["commission"], 20.0)         # 20% of the ₹100 net fare
         self.assertAlmostEqual(e["driver_payout"], 80.0)
         self.assertAlmostEqual(e["driver_fuel"], (10 + 1.5) * 7.5)
-        self.assertAlmostEqual(e["profit"], 20 - 105 * 0.02 - 2 - 3)
+        self.assertAlmostEqual(e["profit"], 20 - 105 * 0.02 - 2 - 3 - 3)     # payment, insurance, ops, payout
         self.assertAlmostEqual(e["pricing_effect"], 5.0)
 
     def test_out_of_range_assumptions_are_refused(self):

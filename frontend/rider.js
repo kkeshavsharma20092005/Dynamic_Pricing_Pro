@@ -388,9 +388,8 @@ function renderOptions(results, error, animate = false) {
     el("div", { class: "muted" }, `${weatherIcon(quote.weather)} ${quote.region_name} · ${quote.weather}${quote.road_closed ? " · road closure" : ""}. ${quote.routed ? "Road route and distance from OpenStreetMap." : "Distance is estimated."}`),
     buttons,
     comparisonCard(current),
-    quote.zero_commission && el("div", { class: "muted zero-commission" }, "💚 " + t("Zero commission: the full fare goes to your driver.")
-      + (current.booking_fee ? ` ${t("Includes a")} ${rupees(current.booking_fee)} ${t("booking fee")}.` : "")),
-    el("div", { class: "muted" }, t("Demo payment: pay the driver directly")),
+    quote.zero_commission && fareSplit(current.bill),
+    el("div", { class: "muted" }, t("Pay after the trip by scanning the QR (demo).")),
     el("button", { type: "button", id: "book", onclick: async () => {
       askToNotify();
       try {
@@ -536,10 +535,11 @@ function showConfirmed(r) {
         el("li", { class: "to" }, el("span", { class: "muted" }, t("Drop-off")), el("strong", {}, placeLabel(r.dropoff)))),
 
       el("dl", { class: "confirm-facts" },
-        el("div", {}, el("dt", {}, t("Fare")), el("dd", {}, rupees(r.fare))),
+        el("div", {}, el("dt", {}, t("Total")), el("dd", {}, rupees2(r.fare))),
         el("div", {}, el("dt", {}, t("Distance")), el("dd", {}, `${r.km} km`)),
         el("div", {}, el("dt", {}, t("Ride")), el("dd", {}, `#${r.id}`))),
-      el("div", { class: "muted confirm-note" }, t("Demo payment: pay the driver directly")),
+      fareSplit(r.breakdown),
+      el("div", { class: "muted confirm-note" }, t("Pay after the trip by scanning the QR (demo).")),
 
       el("div", { class: "confirm-actions" },
         callButton,

@@ -630,3 +630,26 @@ body.theme-fade, body.theme-fade * {
 /* Daily pass payment in the driver card */
 .pass-card .pass-pay { margin-top: 4px; }
 .pass-card .pass-paid { color: var(--good); font-weight: 600; }
+
+/* Fare breakdown: fare (driver) + booking fee (Raahi) = total */
+.fare-split-box { width: 100%; text-align: left; }
+.fare-split { width: 100%; border-collapse: collapse; font-size: 14px; }
+.fare-split td { padding: 4px 0; }
+.fare-split td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+.fare-split tr.total td { border-top: 1px solid var(--ink); font-weight: 700; padding-top: 6px; }
+.pay-card.paid.stacked { flex-direction: column; align-items: stretch; }
+.pay-card .pay-row { display: flex; gap: 12px; align-items: center; }
+.pay-card .cta.pay-now { width: 100%; text-align: center; }
+/* Driver payouts */
+.payouts { border-top: 1px solid var(--line); padding-top: 8px; }
+.payout-total { display: flex; justify-content: space-between; align-items: baseline; }
+.payout-total strong { font-size: 20px; color: var(--good); }
+.payout-list { display: grid; gap: 4px; max-height: 220px; overflow: auto; }
+.payout-row { display: grid; grid-template-columns: 1fr auto auto; gap: 10px; font-size: 14px; }
+.payout-account summary { cursor: pointer; font-size: 14px; }
+.payout-done strong { color: var(--good); }
+.payout-fields { border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; }
+.warn-box { background: var(--warn-bg); color: var(--warn); }
+.gst-detail { font-size: 12px; color: var(--muted); }
+.payout-item { display: grid; gap: 2px; }
+.payout-receipt { font-size: 12px; }

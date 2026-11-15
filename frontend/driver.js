@@ -1,4 +1,5 @@
 let paymentAskedFor = null;
+const payoutByRide = {};        // instant payouts as they arrive, shown on the finished ride
 let map, places = [], online = false, position = null, ride = null, offer = null, offerTimer = null;
 let addMessage = null, liveStarted = false, routeLine = null, self_marker = null, me = null;
 const panel = () => $("panel");
@@ -49,55 +50,92 @@ function render() {
   );
 }
 
-// Zero commission: the driver's daily pass for today, and what the next ride will cost.
+// Zero commission: today's pass, and the instant payouts it comes off.
 function passCard() {
   const card = el("div", { class: "card stack pass-card hidden", role: "status" });
-  api("/driver/pass").then(p => {
+  Promise.all([api("/driver/pass"), api("/driver/payouts")]).then(([p, pay]) => {
     if (p.model !== "subscription") return;
     const rule = `${t("Pass")} ${rupees(p.daily_pass)} ${t("with your first ride")}. ${t("Rides")} 1-${p.free_rides} ${t("covered")}, ${t("then")} ${rupees(p.per_ride_fee)} ${t("a ride")}.`;
-    const today = p.rides_today === 0
-      ? t("No rides yet today, so nothing to pay.")
-      : `${t("Today")}: ${p.rides_today} ${t("rides")} · ${rupees(p.owed_today)} ${t("to Raahi")}. ${t("Next ride")}: ${p.next_ride_fee ? rupees(p.next_ride_fee) : t("free")}.`;
-    const settled = p.owed_today > 0 && p.due_today <= 0;
+    const today = `${t("Today")}: ${p.rides_today} ${t("rides")} · ${t("Next ride")}: ${p.next_ride_fee ? rupees(p.next_ride_fee) : t("free")}.`;
     card.replaceChildren(...[
       el("strong", {}, "🎟️ " + t("Daily pass · Zero commission")),
       el("div", {}, t("Every rupee of the fare is yours.")),
       el("div", { class: "muted" }, rule),
+      el("div", { class: "muted" }, t("Raahi's pass and fees come off your payouts. Nothing to pay separately.")),
       el("div", { class: "muted" }, today),
-      p.due_today > 0 && el("button", { type: "button", class: "pass-pay", onclick: openPassPayment },
-        `💳 ${t("Pay daily pass")} ${rupees(p.due_today)}`),
-      settled && el("div", { class: "pass-paid" }, "✓ " + t("Paid for today. Thank you!")),
+      payoutSummary(pay),
     ].filter(Boolean));
     card.classList.remove("hidden");
   }).catch(() => {});
   return card;
 }
 
-// Pay Raahi for today's pass: a QR to scan with another phone, or the page itself on this one.
-async function openPassPayment() {
-  let link;
-  try { link = await api("/driver/pass/pay", { method: "POST" }); } catch (e) { toast(e.message); return; }
-  closePassPayment();
-  const backdrop = el("div", { id: "passpay-backdrop", class: "confirm-backdrop", onclick: e => { if (e.target === backdrop) closePassPayment(); } },
-    el("section", { class: "confirm-card", role: "dialog", "aria-modal": "true", "aria-labelledby": "passpay-title" },
-      el("div", { class: "confirm-head" },
-        el("div", { class: "confirm-check", "aria-hidden": "true" }, "🎟️"),
-        el("h2", { id: "passpay-title" }, t("Pay daily pass")),
-        el("p", {}, `${rupees(link.amount)} ${t("to Raahi for today")}`)),
-      el("div", { class: "pay-card" },
-        el("div", { class: "pay-head" }, el("strong", {}, `${t("Pay")} ${rupees(link.amount)}`), el("span", { class: "tag warn" }, t("Demo"))),
-        el("img", { class: "pay-qr", src: `${link.pay_path}/qr.svg`, alt: t("QR code to pay your daily pass"), width: 220, height: 220 }),
-        el("div", { class: "pay-hint" }, t("Scan with your phone camera or Google Lens to pay")),
-        el("div", { class: "pay-wait" }, el("span", { class: "pay-spinner small", "aria-hidden": "true" }), t("Waiting for your payment…")),
-        el("div", { class: "muted" }, t("Demo payment: no real money is charged.")),
-        el("a", { href: link.pay_path, target: "_blank", rel: "noopener", class: "cta light" }, t("Pay on this phone") + " ↗")),
-      el("button", { type: "button", class: "confirm-action", onclick: closePassPayment }, t("Close"))));
-  document.body.append(backdrop);
+// Today's instant payouts: each one with its fare, deduction and amount sent, and a running total.
+function payoutSummary(pay) {
+  return el("div", { class: "payouts stack" }, ...[
+    el("div", { class: "payout-total" }, el("span", {}, "💸 " + t("Sent to you today")), el("strong", {}, rupees2(pay.sent))),
+    pay.rides > 0 && el("div", { class: "muted" }, `${pay.rides} ${t("rides")} · ${t("fares")} ${rupees2(pay.fares)} · ${t("deducted")} ${rupees2(pay.deductions)}`),
+    pay.still_owed > 0 && el("div", { class: "muted" }, `${t("Still to come off your next payout")}: ${rupees2(pay.still_owed)}`),
+    pay.held > 0 && el("div", { class: "tag warn" }, `${rupees2(pay.held)} ${t("waiting: add your UPI ID or bank account")}`),
+    pay.payouts.length > 0 && el("div", { class: "payout-list" }, pay.payouts.slice(0, 12).map(payoutRow)),
+    pay.gstin && pay.payouts.some(x => x.deduction) && el("div", { class: "muted" }, `${t("Raahi GSTIN")}: ${pay.gstin}`),
+    payoutAccount(pay.account),
+  ].filter(Boolean));
 }
 
-function closePassPayment() {
-  const open = $("passpay-backdrop");
-  if (open) open.remove();
+function payoutRow(x) {
+  return el("div", { class: "payout-item" },
+    el("div", { class: "payout-row" },
+      el("span", {}, `${t("Ride")} #${x.ride_id}`),
+      el("span", { class: "muted" }, x.deduction ? `${rupees2(x.fare)} − ${rupees2(x.deduction)}` : rupees2(x.fare)),
+      el("strong", {}, x.held ? `${rupees2(x.amount)} ⏳` : rupees2(x.amount))),
+    receiptLines(x));
+}
+
+// What was deducted is GST-inclusive: show the taxable value and the GST inside it.
+function receiptLines(x) {
+  if (!x.receipt || !x.receipt.length) return null;
+  return el("div", { class: "muted payout-receipt" }, x.receipt.map(r =>
+    el("div", {}, `${t(r.what)} ${rupees2(r.amount)} = ${rupees2(r.taxable)} ${t("taxable")} + ${rupees2(r.gst)} GST`)));
+}
+
+// Where payouts go, masked, with a small form to add or change it.
+function payoutAccount(account) {
+  const error = el("div", { class: "error", role: "alert" });
+  const upi = el("input", { id: "payout-upi", maxLength: 270, autocomplete: "off", placeholder: "name@okaxis" });
+  const number = el("input", { id: "payout-account", maxLength: 30, inputMode: "numeric", placeholder: t("Account number") });
+  const ifsc = el("input", { id: "payout-ifsc", maxLength: 15, autocapitalize: "characters", placeholder: "IFSC" });
+  const form = el("form", { class: "stack", onsubmit: async event => {
+    event.preventDefault();
+    try {
+      await api("/driver/payout-account", { method: "PUT", body: { upi: upi.value.trim() || null,
+        account_number: number.value.trim() || null, ifsc: ifsc.value.trim() || null } });
+      toast(t("Payout details saved"));
+      render();
+    } catch (e) { error.textContent = e.message; }
+  } }, el("label", { htmlFor: "payout-upi" }, t("UPI ID")), upi,
+    el("div", { class: "muted" }, t("Or a bank account")), el("div", { class: "row" }, number, ifsc),
+    error, el("button", { type: "submit", class: "secondary" }, t("Save")));
+  return el("details", { class: "payout-account", open: !account },
+    el("summary", {}, account ? `${t("Payouts go to")} ${account.masked}` : t("Add a UPI ID or a bank account to receive your payouts.")),
+    form);
+}
+
+// A payout has just been sent: say how much, and how it was worked out.
+function showPayout(payout) {
+  payoutByRide[payout.ride_id] = payout;
+  const parts = `${t("fare")} ${rupees2(payout.fare)}` + (payout.deduction ? ` − ${rupees2(payout.deduction)} ${t("pass / fee")}` : "");
+  toast(payout.held ? `⏳ ${rupees2(payout.amount)} · ${t("waiting: add your UPI ID or bank account")}`
+                    : `💸 ${rupees2(payout.amount)} ${t("sent to you")} · ${parts}`);
+  if (navigator.vibrate) navigator.vibrate(120);
+}
+
+function payoutLine(payout) {
+  if (!payout) return null;
+  return el("div", { class: "card payout-done" },
+    el("strong", {}, `💸 ${rupees2(payout.amount)} ${t(payout.held ? "waiting: add your UPI ID or bank account" : "sent to you")}`),
+    el("div", { class: "muted" }, `${t("fare")} ${rupees2(payout.fare)}` + (payout.deduction ? ` − ${rupees2(payout.deduction)} ${t("pass / fee")}` : "")),
+    receiptLines(payout));
 }
 
 // No ride offers until an admin has approved the driver's ID and licence.
@@ -111,12 +149,13 @@ function driverHistory() {
   const list = el("div", {}, "…");
   api("/rides").then(rides => {
     const done = rides.filter(r => r.status === "completed");
-    const earned = done.reduce((sum, r) => sum + r.fare, 0);
+    const fareOf = r => (r.breakdown ? r.breakdown.driver_fare : r.fare);
+    const earned = done.reduce((sum, r) => sum + fareOf(r), 0);
     list.replaceChildren(
       el("div", { class: "muted" }, `${done.length} completed · ${rupees(earned)} in fares`),
       ...rides.slice(0, 10).map(r => el("div", { class: "history-item" },
         `${placeLabel(r.pickup)} → ${placeLabel(r.dropoff)}`,
-        el("div", { class: "muted" }, `${rupees(r.fare)} · ${t(STATUS_TEXT[r.status])}${r.feedback ? ` · rider gave ${"★".repeat(r.feedback.rating)}` : ""}`))));
+        el("div", { class: "muted" }, `${rupees(fareOf(r))} · ${t(STATUS_TEXT[r.status])}${r.feedback ? ` · rider gave ${"★".repeat(r.feedback.rating)}` : ""}`))));
   }).catch(() => list.replaceChildren());
   return list;
 }
@@ -181,7 +220,8 @@ function renderRide() {
     photoBanner(photoFor(ride.dropoff.name, ride.region), ride.dropoff.name),
     el("div", { class: "status", role: "status" }, t(STATUS_TEXT[ride.status])),
     // Show this QR to the rider to collect the fare, or take cash and tap "Cash received".
-    ride.status === "completed" && paymentCard(ride, { role: "driver", onCash: cashReceived }),
+    ride.status === "completed" && paymentCard(ride, { role: "driver" }),
+    ride.status === "completed" && payoutLine(payoutByRide[ride.id]),
     ride.women_only && womenRideTag(),
     el("div", {}, `${placeLabel(ride.pickup)} → ${placeLabel(ride.dropoff)}`),
     el("div", { class: "muted" }, `${ride.km} km · ${rupees(ride.fare)} · ${ride.quote.label}`),
@@ -200,19 +240,8 @@ function renderRide() {
   // The trip has just ended: put the QR in front of the driver to show the rider.
   if (ride.status === "completed" && paymentDue(ride) && paymentAskedFor !== ride.id) {
     paymentAskedFor = ride.id;
-    openPayment(ride, "driver", { onCash: cashReceived });
+    openPayment(ride, "driver");
   }
-}
-
-function cashReceived() {
-  api(`/rides/${ride.id}/cash`, { method: "POST" })
-    .then(r => {
-      const wasDue = paymentDue(ride);     // the live update may already have shown it
-      ride = r;
-      render();
-      if (wasDue) showPaymentReceived(r);
-    })
-    .catch(e => toast(e.message));
 }
 
 function backToWaiting() {
@@ -254,11 +283,9 @@ function onLive(event) {
   } else if (event.type === "message" && ride && ride.id === event.message.ride_id && addMessage) {
     addMessage(event.message);
     if (event.message.sender !== "driver") toast("💬 " + event.message.body);
-  } else if (event.type === "pass_paid") {
-    closePassPayment();
-    toast(`✓ ${t("Daily pass paid")} · ${rupees(event.amount)}`);
-    if (navigator.vibrate) navigator.vibrate(150);
-    if (!ride && !offer) render();
+  } else if (event.type === "payout") {
+    showPayout(event.payout);
+    if (!offer) render();
   } else if (event.type === "kyc") {
     me = event.user;
     if (!ride && !offer) render();

@@ -25,6 +25,20 @@ const STRINGS = {
     "Verify via Email": "ईमेल से सत्यापित करें", "Enter the 6-digit OTP": "6 अंकों का OTP डालें",
     "The OTP works for 5 minutes.": "OTP 5 मिनट तक मान्य है।", "Resend OTP in": "OTP दोबारा भेजें", "Resend OTP": "OTP दोबारा भेजें",
     "Use the other option": "दूसरा तरीका चुनें",
+    "on fare": "किराये पर", "on booking fee": "बुकिंग फ़ीस पर", "Raahi GSTIN": "राही GSTIN",
+    "taxable": "कर योग्य", "Daily pass": "डेली पास", "Per-ride fee": "प्रति राइड फ़ीस",
+    "Fare (goes to your driver)": "किराया (आपके ड्राइवर को)", "Booking fee (Raahi)": "बुकिंग फ़ीस (राही)",
+    "Total to pay": "कुल भुगतान", "Total paid": "कुल भुगतान किया",
+    "Pay after the trip by scanning the QR (demo).": "सफ़र के बाद QR स्कैन करके भुगतान करें (डेमो)।",
+    "Where should we send your payouts?": "आपकी कमाई कहाँ भेजें?", "UPI ID": "UPI आईडी", "Or a bank account": "या बैंक खाता",
+    "Account number": "खाता नंबर", "Add a UPI ID or a bank account to receive your payouts.": "कमाई पाने के लिए UPI आईडी या बैंक खाता जोड़ें।",
+    "After every ride, your fare is sent here at once, less the daily pass or fee. Stored encrypted, shown masked.": "हर राइड के बाद किराया तुरंत यहाँ भेजा जाता है, डेली पास या फ़ीस घटाकर। सुरक्षित रखा जाता है, छिपाकर दिखाया जाता है।",
+    "Sent to you today": "आज आपको भेजा गया", "fares": "किराया", "deducted": "कटौती", "sent": "भेजा गया",
+    "Still to come off your next payout": "अगली कमाई से कटेगा", "waiting: add your UPI ID or bank account": "रुका है: UPI आईडी या बैंक खाता जोड़ें",
+    "Payouts go to": "कमाई यहाँ जाती है", "Change payout details": "कमाई का खाता बदलें", "Save": "सेव करें",
+    "sent to you": "आपको भेजा गया", "fare": "किराया", "pass / fee": "पास / फ़ीस",
+    "Raahi's pass and fees come off your payouts. Nothing to pay separately.": "राही का पास और फ़ीस आपकी कमाई से कटते हैं। अलग से कुछ नहीं देना।",
+    "Payout details saved": "खाता सेव हो गया",
     "Pay daily pass": "डेली पास का भुगतान करें", "Paid for today. Thank you!": "आज का भुगतान हो गया। धन्यवाद!",
     "to Raahi for today": "आज के लिए राही को", "QR code to pay your daily pass": "डेली पास भुगतान का QR कोड",
     "Pay on this phone": "इसी फ़ोन से भुगतान करें", "Daily pass paid": "डेली पास का भुगतान हो गया",
@@ -169,6 +183,7 @@ let PHOTOS = [];
 const lang = () => localStorage.getItem(LANG_KEY) || "en";
 const t = text => (STRINGS[lang()] && STRINGS[lang()][text]) || text;
 const rupees = n => "₹" + Math.round(n).toLocaleString("en-IN");
+const rupees2 = n => "₹" + Number(n).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const $ = id => document.getElementById(id);
 
 function el(tag, props = {}, ...children) {
@@ -725,6 +740,9 @@ function kycPanel(user, onSaved) {
   const consent = el("input", { type: "checkbox", id: "kyc-consent" });
   const plate = el("input", { id: "kyc-plate", maxLength: 20, autocomplete: "off", autocapitalize: "characters",
                               placeholder: "JK02 AB 1234", value: user.plate || "", class: "plate-input" });
+  const upi = el("input", { id: "kyc-upi", maxLength: 270, autocomplete: "off", placeholder: "name@okaxis", inputMode: "email" });
+  const bankNumber = el("input", { id: "kyc-account", maxLength: 30, autocomplete: "off", inputMode: "numeric", placeholder: t("Account number") });
+  const ifsc = el("input", { id: "kyc-ifsc", maxLength: 15, autocomplete: "off", autocapitalize: "characters", placeholder: "SBIN0001234" });
   const submit = el("button", { type: "submit" }, t("Send for checking"));
   const needed = driver ? ["id_image", "licence_image", "rc_image", "selfie"] : ["id_image", "selfie"];
 
@@ -737,11 +755,18 @@ function kycPanel(user, onSaved) {
       return;
     }
     if (needed.some(key => !photos[key])) { error.textContent = t("Add all the photos first."); return; }
+    if (driver && !upi.value.trim() && !(bankNumber.value.trim() && ifsc.value.trim())) {
+      error.textContent = t("Add a UPI ID or a bank account to receive your payouts.");
+      upi.focus();
+      return;
+    }
     submit.disabled = true;
     try {
       onSaved(await api("/kyc", { method: "POST", body: {
         document: documentSelect.value, id_image: photos.id_image, selfie: photos.selfie,
-        licence_image: photos.licence_image || null, rc_image: photos.rc_image || null, plate: driver ? plate.value : null, consent: consent.checked } }));
+        licence_image: photos.licence_image || null, rc_image: photos.rc_image || null, plate: driver ? plate.value : null,
+        upi: driver ? upi.value.trim() || null : null, account_number: driver ? bankNumber.value.trim() || null : null,
+        ifsc: driver ? ifsc.value.trim() || null : null, consent: consent.checked } }));
     } catch (e) { error.textContent = e.message; } finally { submit.disabled = false; }
   } },
     el("h3", {}, t(driver ? "Verify your ID to start driving" : "Verify your ID for Women Raahi")),
@@ -756,6 +781,13 @@ function kycPanel(user, onSaved) {
     driver && photoInput("licence_image", "Photo of your driving licence", null),
     driver && photoInput("rc_image", "Photo of your vehicle's RC", "The registration certificate. Its number must match the plate above."),
     photoInput("selfie", "A selfie", "Your face, clearly, in good light."),
+    driver && el("fieldset", { class: "payout-fields stack" },
+      el("legend", {}, t("Where should we send your payouts?")),
+      el("div", { class: "muted" }, t("After every ride, your fare is sent here at once, less the daily pass or fee. Stored encrypted, shown masked.")),
+      el("div", {}, el("label", { htmlFor: "kyc-upi" }, t("UPI ID")), upi),
+      el("div", { class: "muted" }, t("Or a bank account")),
+      el("div", { class: "row" }, el("div", {}, el("label", { htmlFor: "kyc-account" }, t("Account number")), bankNumber),
+        el("div", {}, el("label", { htmlFor: "kyc-ifsc" }, "IFSC"), ifsc))),
     el("label", { class: "kyc-consent", htmlFor: "kyc-consent" }, consent,
       el("span", {}, t("I agree that Raahi checks these documents. They are deleted as soon as the check is done."))),
     error, submit);
@@ -887,31 +919,54 @@ function buildRideHelp() {
 const paymentDue = r => !!(r && r.payment && r.payment.status === "due");
 const qrOnThisScreen = (r, role) => role === "driver" || !!(r.driver && r.driver.simulated);
 
-function paymentCard(ride, { role = "rider", onCash } = {}) {
+// Fare (to the driver) + booking fee (to Raahi) = what the rider pays. Shown wherever a fare is
+// shown (estimate, confirmation, under the QR, receipt), so the booking fee is never hidden.
+function fareSplit(b, { totalLabel = "Total to pay" } = {}) {
+  if (!b) return null;
+  const parts = [];
+  if (b.fare_gst_on) parts.push(`${b.fare_gst_pct}% ${t("on fare")} ${rupees2(b.fare_gst)}`);
+  if (b.raahi_gst_pct) parts.push(`${b.raahi_gst_pct}% ${t("on booking fee")} ${rupees2(b.booking_gst)}`);
+  return el("div", { class: "fare-split-box" },
+    el("table", { class: "fare-split" },
+      el("tr", {}, el("td", {}, t("Fare (goes to your driver)")), el("td", {}, rupees2(b.driver_fare))),
+      el("tr", {}, el("td", {}, t("Booking fee (Raahi)")), el("td", {}, rupees2(b.booking_fee))),
+      el("tr", {}, el("td", {}, t("GST"), parts.length > 0 && el("div", { class: "gst-detail" }, `(${parts.join(" + ")})`)),
+        el("td", {}, rupees2(b.gst || 0))),
+      el("tr", { class: "total" }, el("td", {}, t(totalLabel)), el("td", {}, rupees2(b.total)))),
+    el("div", { class: "muted zero-commission" }, "💚 " + t("Zero commission: the full fare goes to your driver.")),
+    b.gstin && el("div", { class: "muted" }, `${t("Raahi GSTIN")}: ${b.gstin}`));
+}
+
+// Every ride is paid on Raahi's QR payment page (a demo): no cash, never the driver's personal UPI QR.
+function paymentCard(ride, { role = "rider" } = {}) {
   const p = ride.payment;
   if (!p) return null;
   if (p.status === "paid") {
-    return el("div", { class: "pay-card paid", role: "status" },
-      el("div", { class: "pay-tick", "aria-hidden": "true" }, "✓"),
-      el("div", {}, el("strong", {}, t("Payment received")),
-        el("div", { class: "muted" }, `${rupees(ride.fare)} · ${p.method === "cash" ? t("Cash") : t("QR payment (demo)")}`)));
+    return el("div", { class: "pay-card paid stacked", role: "status" },
+      el("div", { class: "pay-row" }, el("div", { class: "pay-tick", "aria-hidden": "true" }, "✓"),
+        el("div", {}, el("strong", {}, t("Payment received")),
+          el("div", { class: "muted" }, `${rupees2(ride.fare)} · ${t("QR payment (demo)")}`))),
+      fareSplit(ride.breakdown, { totalLabel: "Total paid" }));
   }
   if (!p.pay_path) return null;
-  const head = el("div", { class: "pay-head" }, el("strong", {}, `${t("Pay")} ${rupees(ride.fare)}`), el("span", { class: "tag warn" }, t("Demo")));
+  const head = el("div", { class: "pay-head" }, el("strong", {}, `${t("Pay")} ${rupees2(ride.fare)}`), el("span", { class: "tag warn" }, t("Demo")));
   const demoNote = el("div", { class: "muted" }, t("Demo payment: no real money is charged."));
+  const waiting = el("div", { class: "pay-wait" }, el("span", { class: "pay-spinner small", "aria-hidden": "true" }), t("Waiting for your payment…"));
   if (!qrOnThisScreen(ride, role)) {
     // A real driver holds the QR: the rider scans it on the driver's phone.
     return el("div", { class: "pay-card" }, head,
-      el("div", { class: "pay-wait" }, el("span", { class: "pay-spinner small", "aria-hidden": "true" }), t("Waiting for your payment…")),
+      fareSplit(ride.breakdown),
+      waiting,
       el("div", { class: "pay-hint" }, `📱 ${t("Scan the QR code on your driver's phone to pay")}`),
-      el("div", { class: "muted" }, t("Or pay cash to the driver.")), demoNote);
+      demoNote);
   }
   return el("div", { class: "pay-card" }, head,
     el("img", { class: "pay-qr", src: `${p.pay_path}/qr.svg`, alt: t("QR code to pay for this ride"), width: 220, height: 220 }),
+    fareSplit(ride.breakdown),          // directly below the QR
     el("div", { class: "pay-hint" }, role === "driver" ? t("Show this QR to the rider to collect the fare") : t("Scan with your phone camera or Google Lens to pay")),
+    role === "driver" && waiting,
     demoNote,
-    el("a", { href: p.pay_path, target: "_blank", rel: "noopener", class: "linkish" }, t("Open payment page") + " ↗"),
-    onCash && el("button", { type: "button", class: "secondary", onclick: onCash }, "💵 " + t("Cash received")));
+    el("a", { href: p.pay_path, target: "_blank", rel: "noopener", class: "linkish" }, t("Open payment page") + " ↗"));
 }
 
 function closePayment() {
@@ -940,7 +995,7 @@ function showPaymentReceived(ride, onDone) {
   closePayment();
   const old = $("paid-backdrop");
   if (old) old.remove();
-  const method = ride.payment && ride.payment.method === "cash" ? t("Cash") : t("QR payment (demo)");
+  const method = t("QR payment (demo)");
   let done = false;
   const next = () => { if (done) return; done = true; backdrop.remove(); if (onDone) onDone(); };
   const backdrop = el("div", { id: "paid-backdrop", class: "confirm-backdrop", onclick: e => { if (e.target === backdrop) next(); } },
@@ -948,7 +1003,8 @@ function showPaymentReceived(ride, onDone) {
       el("div", { class: "confirm-head" },
         el("div", { class: "confirm-check", "aria-hidden": "true" }, "✓"),
         el("h2", { id: "paid-title" }, t("Payment received")),
-        el("p", {}, `${rupees(ride.fare)} · ${method}`)),
+        el("p", {}, `${rupees2(ride.fare)} · ${method}`)),
+      fareSplit(ride.breakdown, { totalLabel: "Total paid" }),
       el("div", { class: "muted confirm-note" }, t("Thank you! Your ride is paid.")),
       el("button", { type: "button", class: "confirm-done", onclick: next }, t("Continue"))));
   document.body.append(backdrop);

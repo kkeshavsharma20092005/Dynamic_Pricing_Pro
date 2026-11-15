@@ -45,3 +45,4 @@ Thumbs.db
 !.vscode/tasks.json
 !.vscode/extensions.json
 .idea/
+data/payout.key
