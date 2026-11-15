@@ -626,3 +626,7 @@ body.theme-fade, body.theme-fade * {
 
 /* The two "receive your OTP by" choices on sign-up. */
 .otp-choice .muted { font-weight: 400; }
+
+/* Daily pass payment in the driver card */
+.pass-card .pass-pay { margin-top: 4px; }
+.pass-card .pass-paid { color: var(--good); font-weight: 600; }

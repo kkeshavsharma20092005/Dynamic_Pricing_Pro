@@ -799,6 +799,11 @@ def day_start() -> float:
     return now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
 
 
+def today_key() -> str:
+    """Today's date in India, the day a driver's pass payments count towards."""
+    return now_ist().strftime("%Y-%m-%d")
+
+
 def rides_today(driver_id: int) -> int:
     """Rides this driver has taken today (Indian time), not counting cancelled ones."""
     with appdb.connect() as conn:
@@ -816,9 +821,12 @@ def driver_pass(user: dict = Depends(require_driver)):
     with appdb.connect() as conn:
         row = conn.execute("SELECT COALESCE(SUM(driver_fee), 0) AS owed FROM rides WHERE driver_id = ? "
                            "AND status != 'cancelled' AND created_at >= ?", (user["id"], day_start())).fetchone()
+        paid = conn.execute("SELECT COALESCE(SUM(amount), 0) AS paid FROM pass_payments WHERE driver_id = ? "
+                            "AND day = ? AND paid_at IS NOT NULL", (user["id"], today_key())).fetchone()
+    owed, paid = round(float(row["owed"]), 2), round(float(paid["paid"]), 2)
     return {"model": a["model"], "vehicle": vehicle, "daily_pass": a["daily_pass"][vehicle],
             "free_rides": a["free_rides"], "per_ride_fee": a["per_ride_fee"][vehicle],
-            "rides_today": taken, "owed_today": round(float(row["owed"]), 2),
+            "rides_today": taken, "owed_today": owed, "paid_today": paid, "due_today": round(max(owed - paid, 0.0), 2),
             "next_ride_fee": business.driver_fee(taken + 1, vehicle, a)}
 
 

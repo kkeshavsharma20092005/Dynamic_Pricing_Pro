@@ -146,6 +146,26 @@ class PassApiTests(unittest.TestCase):
             self.assertGreater(day[vehicle]["raahi_profit"], 0, vehicle)
         self.assertEqual(day["cab"]["driver_fees"], 150.0)
 
+    def test_driver_pays_the_pass_by_qr(self):
+        rider, _ = self.account("rider")
+        driver = self.driver("auto")
+        self.assertEqual(self.client.post("/api/driver/pass/pay", headers=driver).status_code, 409)   # nothing owed yet
+        self.take_ride(rider, driver, "auto")
+        status = self.client.get("/api/driver/pass", headers=driver).json()
+        self.assertEqual((status["owed_today"], status["paid_today"], status["due_today"]), (75.0, 0.0, 75.0))
+        link = self.client.post("/api/driver/pass/pay", headers=driver).json()
+        self.assertEqual(link["amount"], 75.0)
+        self.assertEqual(self.client.post("/api/driver/pass/pay", headers=driver).json()["pay_path"], link["pay_path"])
+        self.assertIn("<svg", self.client.get(link["pay_path"] + "/qr.svg").text)
+        self.assertIn("Pay your daily pass", self.client.get(link["pay_path"]).text)
+        done = self.client.post(link["pay_path"], follow_redirects=True)
+        self.assertIn("Daily pass paid", done.text)
+        self.client.post(link["pay_path"])        # paying twice is harmless
+        after = self.client.get("/api/driver/pass", headers=driver).json()
+        self.assertEqual((after["paid_today"], after["due_today"]), (75.0, 0.0))
+        self.assertEqual(self.client.post("/api/driver/pass/pay", headers=driver).status_code, 409)
+        self.assertEqual(self.client.get("/passpay/not-a-link").status_code, 404)
+
     def test_pass_card_is_for_drivers_only(self):
         rider, _ = self.account("rider")
         self.assertEqual(self.client.get("/api/driver/pass", headers=rider).status_code, 403)

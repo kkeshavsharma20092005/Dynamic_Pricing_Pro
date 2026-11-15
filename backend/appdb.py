@@ -127,6 +127,17 @@ CREATE TABLE IF NOT EXISTS feedback (
     comment TEXT NOT NULL,
     created_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS pass_payments (
+    id INTEGER PRIMARY KEY,
+    driver_id INTEGER NOT NULL REFERENCES users(id),
+    day TEXT NOT NULL,
+    amount REAL NOT NULL,
+    token TEXT NOT NULL UNIQUE,
+    method TEXT,
+    paid_at REAL,
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS pass_payments_driver ON pass_payments(driver_id, day);
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL

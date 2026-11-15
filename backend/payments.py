@@ -22,7 +22,9 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 import appdb
-from rides import IST, broadcast_ride, get_ride, hub, ride_for_participant, ride_view, require_driver
+import secrets
+
+from rides import IST, broadcast_ride, driver_pass, get_ride, hub, ride_for_participant, ride_view, require_driver, today_key
 
 router = APIRouter(tags=["payments"])
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
@@ -138,7 +140,7 @@ PAGE = """<!DOCTYPE html>
   <meta name="robots" content="noindex" />
   <title>Raahi - {title}</title>
   <link rel="icon" href="/static/icons/icon-192.png" />
-  <link rel="stylesheet" href="/static/app.css?v=37" />
+  <link rel="stylesheet" href="/static/app.css?v=38" />
 </head>
 <body class="pay-page">
   <header class="topbar"><h1><a href="/">Raahi</a></h1></header>
@@ -214,3 +216,91 @@ async def pay_page_submit(token: str):
     await mark_paid(ride, "qr_demo")
     # Back to the page as a GET, so refreshing the receipt never sends the payment again.
     return RedirectResponse(f"/pay/{token}", status_code=303)
+
+
+# ---------------------------------------------------------------- the driver's daily pass
+# The same demo flow, the other way round: the driver pays Raahi what today's rides owe
+# (the daily pass, then the per-ride fee). The QR opens /passpay/<link>; a real launch would
+# hand this to a payment gateway and mark it paid from the gateway's confirmation.
+def pass_for_link(token: str) -> dict:
+    with appdb.connect() as conn:
+        row = conn.execute("SELECT * FROM pass_payments WHERE token = ?", (token,)).fetchone()
+    if row is None:
+        raise HTTPException(404, "This payment link is not valid.")
+    return dict(row)
+
+
+@router.post("/api/driver/pass/pay")
+def start_pass_payment(user: dict = Depends(require_driver)):
+    """A payment link for what the driver owes Raahi today. Asking again reuses the open link."""
+    due = driver_pass(user)["due_today"]
+    if due <= 0:
+        raise HTTPException(409, "Nothing to pay today.")
+    day = today_key()
+    with appdb.connect() as conn:
+        row = conn.execute("SELECT token FROM pass_payments WHERE driver_id = ? AND day = ? AND amount = ? "
+                           "AND paid_at IS NULL", (user["id"], day, due)).fetchone()
+        token = row["token"] if row else secrets.token_urlsafe(16)
+        if not row:
+            conn.execute("INSERT INTO pass_payments (driver_id, day, amount, token, created_at) VALUES (?, ?, ?, ?, ?)",
+                         (user["id"], day, due, token, time.time()))
+    return {"amount": due, "pay_path": f"/passpay/{token}"}
+
+
+@router.get("/passpay/{token}/qr.svg", include_in_schema=False)
+def pass_qr(token: str, request: Request):
+    pass_for_link(token)
+    image = qrcode.make(f"{public_base(request)}/passpay/{token}", image_factory=qrcode.image.svg.SvgPathImage,
+                        box_size=10, border=2)
+    out = io.BytesIO()
+    image.save(out)
+    return Response(out.getvalue(), media_type="image/svg+xml", headers={"Cache-Control": "no-store"})
+
+
+async def mark_pass_paid(payment: dict) -> None:
+    with appdb.connect() as conn:
+        changed = conn.execute("UPDATE pass_payments SET paid_at = ?, method = 'qr_demo' WHERE id = ? AND paid_at IS NULL",
+                               (time.time(), payment["id"])).rowcount
+    if changed:
+        await hub.send(payment["driver_id"], {"type": "pass_paid", "amount": payment["amount"]})
+
+
+def _pass_facts(p: dict) -> str:
+    driver = appdb.get_user(p["driver_id"])
+    day = datetime.strptime(p["day"], "%Y-%m-%d").strftime("%d %b %Y")
+    cells = [("Amount", f"&#8377;{p['amount']:,.0f}"), ("For", "Daily pass"), ("Day", day)]
+    facts = "".join(f"<div><dt>{k}</dt><dd>{v}</dd></div>" for k, v in cells)
+    who = f'<p class="muted confirm-note">Driver: {escape(driver["name"])}</p>' if driver else ""
+    return f'<dl class="confirm-facts">{facts}</dl>{who}'
+
+
+@router.get("/passpay/{token}", include_in_schema=False)
+def pass_page(token: str):
+    try:
+        p = pass_for_link(token)
+    except HTTPException as error:
+        return _problem(error.detail, error.status_code)
+    if p["paid_at"]:
+        when = datetime.fromtimestamp(p["paid_at"], IST).strftime("%d %b %Y, %I:%M %p")
+        return _page("Daily pass paid",
+                     f'<div class="confirm-head"><div class="confirm-check" aria-hidden="true">&#10003;</div>'
+                     f'<h2>Daily pass paid</h2><p>&#8377;{p["amount"]:,.0f} paid to Raahi. Keep driving, every fare is yours.</p></div>'
+                     f'{_pass_facts(p)}<p class="muted confirm-note">Paid on {when}.</p>'
+                     '<p class="confirm-note">You can close this page. Your Raahi driver app has updated.</p>')
+    return _page("Pay your daily pass",
+                 f'<div class="confirm-head"><div class="pay-spinner" aria-hidden="true"></div>'
+                 f'<h2>Paying &#8377;{p["amount"]:,.0f}&hellip;</h2><p>Confirming your demo daily pass payment with Raahi</p></div>'
+                 f'{_pass_facts(p)}<form id="pay-form" method="post" action="/passpay/{token}">'
+                 f'<button type="submit" class="confirm-done">Pay &#8377;{p["amount"]:,.0f}</button></form>'
+                 '<script>setTimeout(function () { var f = document.getElementById("pay-form");'
+                 ' f.querySelector("button").disabled = true; f.submit(); }, 1200);</script>')
+
+
+@router.post("/passpay/{token}", include_in_schema=False)
+async def pass_page_submit(token: str):
+    try:
+        p = pass_for_link(token)
+    except HTTPException as error:
+        return _problem(error.detail, error.status_code)
+    await mark_pass_paid(p)
+    return RedirectResponse(f"/passpay/{token}", status_code=303)

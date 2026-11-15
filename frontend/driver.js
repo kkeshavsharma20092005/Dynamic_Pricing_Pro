@@ -58,14 +58,46 @@ function passCard() {
     const today = p.rides_today === 0
       ? t("No rides yet today, so nothing to pay.")
       : `${t("Today")}: ${p.rides_today} ${t("rides")} · ${rupees(p.owed_today)} ${t("to Raahi")}. ${t("Next ride")}: ${p.next_ride_fee ? rupees(p.next_ride_fee) : t("free")}.`;
-    card.replaceChildren(
+    const settled = p.owed_today > 0 && p.due_today <= 0;
+    card.replaceChildren(...[
       el("strong", {}, "🎟️ " + t("Daily pass · Zero commission")),
       el("div", {}, t("Every rupee of the fare is yours.")),
       el("div", { class: "muted" }, rule),
-      el("div", { class: "muted" }, today));
+      el("div", { class: "muted" }, today),
+      p.due_today > 0 && el("button", { type: "button", class: "pass-pay", onclick: openPassPayment },
+        `💳 ${t("Pay daily pass")} ${rupees(p.due_today)}`),
+      settled && el("div", { class: "pass-paid" }, "✓ " + t("Paid for today. Thank you!")),
+    ].filter(Boolean));
     card.classList.remove("hidden");
   }).catch(() => {});
   return card;
+}
+
+// Pay Raahi for today's pass: a QR to scan with another phone, or the page itself on this one.
+async function openPassPayment() {
+  let link;
+  try { link = await api("/driver/pass/pay", { method: "POST" }); } catch (e) { toast(e.message); return; }
+  closePassPayment();
+  const backdrop = el("div", { id: "passpay-backdrop", class: "confirm-backdrop", onclick: e => { if (e.target === backdrop) closePassPayment(); } },
+    el("section", { class: "confirm-card", role: "dialog", "aria-modal": "true", "aria-labelledby": "passpay-title" },
+      el("div", { class: "confirm-head" },
+        el("div", { class: "confirm-check", "aria-hidden": "true" }, "🎟️"),
+        el("h2", { id: "passpay-title" }, t("Pay daily pass")),
+        el("p", {}, `${rupees(link.amount)} ${t("to Raahi for today")}`)),
+      el("div", { class: "pay-card" },
+        el("div", { class: "pay-head" }, el("strong", {}, `${t("Pay")} ${rupees(link.amount)}`), el("span", { class: "tag warn" }, t("Demo"))),
+        el("img", { class: "pay-qr", src: `${link.pay_path}/qr.svg`, alt: t("QR code to pay your daily pass"), width: 220, height: 220 }),
+        el("div", { class: "pay-hint" }, t("Scan with your phone camera or Google Lens to pay")),
+        el("div", { class: "pay-wait" }, el("span", { class: "pay-spinner small", "aria-hidden": "true" }), t("Waiting for your payment…")),
+        el("div", { class: "muted" }, t("Demo payment: no real money is charged.")),
+        el("a", { href: link.pay_path, target: "_blank", rel: "noopener", class: "cta light" }, t("Pay on this phone") + " ↗")),
+      el("button", { type: "button", class: "confirm-action", onclick: closePassPayment }, t("Close"))));
+  document.body.append(backdrop);
+}
+
+function closePassPayment() {
+  const open = $("passpay-backdrop");
+  if (open) open.remove();
 }
 
 // No ride offers until an admin has approved the driver's ID and licence.
@@ -222,6 +254,11 @@ function onLive(event) {
   } else if (event.type === "message" && ride && ride.id === event.message.ride_id && addMessage) {
     addMessage(event.message);
     if (event.message.sender !== "driver") toast("💬 " + event.message.body);
+  } else if (event.type === "pass_paid") {
+    closePassPayment();
+    toast(`✓ ${t("Daily pass paid")} · ${rupees(event.amount)}`);
+    if (navigator.vibrate) navigator.vibrate(150);
+    if (!ride && !offer) render();
   } else if (event.type === "kyc") {
     me = event.user;
     if (!ride && !offer) render();
